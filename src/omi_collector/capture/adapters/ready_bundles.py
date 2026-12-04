@@ -405,16 +405,6 @@ def _is_nonnegative_int(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def _sha256(value: object) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != _SHA256_HEX_LENGTH
-        or any(char not in "0123456789abcdef" for char in value)
-    ):
-        raise ReadyBundleError("ready metadata digest is invalid")
-    return value
-
-
 def _ledger_entry(
     records_sha256: str,
     state: str,

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.24](https://github.com/j2h4u/omi-collector/compare/v1.1.23...v1.1.24) (2026-12-04)
+
+
+### Refactoring
+
+* remove unused ready bundle hash validator ([#371](https://github.com/j2h4u/omi-collector/issues/371)) ([5c3f93c](https://github.com/j2h4u/omi-collector/commit/5c3f93cc0d15dd97c9d9f576f22b17fe44fc56bb))
+
 ## [1.1.23](https://github.com/j2h4u/omi-collector/compare/v1.1.22...v1.1.23) (2026-12-04)
 
 

@@ -157,7 +157,7 @@ mutation-internal mode='resume':
 mutation-start:
     just mutation resume
 
-# Clear prior evidence and launch a fresh audit in its dedicated user scope.
+# Launch a fresh audit in its dedicated user scope, preserving prior jobs.
 mutation-fresh-start:
     just mutation fresh
 

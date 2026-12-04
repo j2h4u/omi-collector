@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.27](https://github.com/j2h4u/omi-collector/compare/v1.1.26...v1.1.27) (2026-12-04)
+
+
+### Fixes
+
+* **ci:** keep pull request dependency snapshots off main ([#377](https://github.com/j2h4u/omi-collector/issues/377)) ([ae19462](https://github.com/j2h4u/omi-collector/commit/ae194626d02fca5da7f629fa80caccbc90da57fa))
+
 ## [1.1.26](https://github.com/j2h4u/omi-collector/compare/v1.1.25...v1.1.26) (2026-12-04)
 
 

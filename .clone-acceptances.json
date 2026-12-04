@@ -1664,12 +1664,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "74c6f8e5fb96dff678d628b6369ec2458d2b760e7a99b7517e75c737371067dd",
-      "count": 1,
-      "reason": "Internal audio and publication digests have independent trust boundaries and error taxonomies. Their tiny lowercase-hex check does not warrant cross-adapter private imports. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:1680-1688 ~ src/omi_collector/capture/adapters/ready_bundles.py:402-409."
-    },
-    {
-      "detector": "pyscn",
       "identity": "75243d8512f82f9c910bc4861cd19dd7fa1ae2a235af20e91020debd7e7e06e8",
       "count": 1,
       "reason": "These cursor-consuming guards translate invalid rows to different module-specific exceptions. Resource closing is required independently; sharing private adapter helpers would couple distinct error APIs for a small idiom. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:752-759 ~ src/omi_collector/capture/adapters/internal_audio_store.py:1601-1608."
@@ -1943,12 +1937,6 @@
       "identity": "3c9498a7a67d59f71a6c334ac4e5ac7394f3dad842f1ec755ae52a6c3c5ca08d",
       "count": 1,
       "reason": "Pending attempt descriptors and publication conflict-disposition snapshots serve different restart versus terminal-custody boundaries. Preserve their query/validation contracts. Reviewed pair: src/omi_collector/capture/adapters/quarantine.py:1105-1124 ~ src/omi_collector/capture/adapters/ready_bundles.py:4710-4718."
-    },
-    {
-      "detector": "pyscn",
-      "identity": "e704074f6b7f3f0789086e78fc7f5111e8a41ac05590f9772ed802717d46dd50",
-      "count": 1,
-      "reason": "An internal source identity has its own fixed length and storage exception; publication SHA validation has a digest length and ReadyBundleError. Do not share a generic hex checker across these custody APIs for a small scalar guard. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:1669-1677 ~ src/omi_collector/capture/adapters/ready_bundles.py:402-409."
     },
     {
       "detector": "pyscn",

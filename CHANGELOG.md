@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.23](https://github.com/j2h4u/omi-collector/compare/v1.1.22...v1.1.23) (2026-12-04)
+
+
+### Refactoring
+
+* remove unused ready bundle UTC validators ([#369](https://github.com/j2h4u/omi-collector/issues/369)) ([08c4e1e](https://github.com/j2h4u/omi-collector/commit/08c4e1eaaed2ba131e9048893f3f5e68f81c2104))
+
 ## [1.1.22](https://github.com/j2h4u/omi-collector/compare/v1.1.21...v1.1.22) (2026-12-04)
 
 

@@ -22,13 +22,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout base revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.repository.default_branch }}
-          path: dependency-source
-          persist-credentials: false
-
       - name: Checkout uv dependency submitter
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,13 +35,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Submit base uv.lock dependency graph
-        env:
-          BASE_REF: refs/heads/${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-        working-directory: dependency-source
-        run: GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_REF="${BASE_REF}" python "$GITHUB_WORKSPACE/.dependency-submission/action.py"
-
       - name: Checkout head revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,9 +45,23 @@ jobs:
       - name: Submit head uv.lock dependency graph
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          DISPATCH_SHA: ${{ github.sha }}
         working-directory: dependency-source
-        run: GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_REF="${HEAD_REF}" python "$GITHUB_WORKSPACE/.dependency-submission/action.py"
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          if [[ "${HEAD_REF}" == "${DEFAULT_REF}" ]]; then
+            echo "::error::dispatch dependency review from a non-default branch"
+            exit 1
+          fi
+          if [[ "${EVENT_NAME}" == workflow_dispatch && "${head_sha}" != "${DISPATCH_SHA}" ]]; then
+            echo "::error::head-ref must match the dispatched branch commit"
+            exit 1
+          fi
+          GITHUB_SHA="${head_sha}" GITHUB_REF="${HEAD_REF}" python "$GITHUB_WORKSPACE/.dependency-submission/action.py"
 
   dependency-review:
     needs: submit-dependency-graphs

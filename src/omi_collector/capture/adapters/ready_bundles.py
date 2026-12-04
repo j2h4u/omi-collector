@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import hmac
 import json
-import math
 import os
 import sqlite3
 import stat
@@ -394,50 +393,6 @@ def _visible_children(root: Path) -> tuple[Path, ...]:
 
 def _ready_start(source: _ReadySource) -> int:
     return source.facts.start_sequence
-
-
-def _validate_utc(value: object) -> None:
-    if value is None:
-        return
-    _validate_utc_mapping(value)
-
-
-def _validate_utc_mapping(value: object) -> None:
-    if not _is_dict(value):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    if set(value) not in (
-        {"observation_id", "offset_seconds", "uncertainty_seconds"},
-        {"observation_id", "offset_seconds", "uncertainty_seconds", "confidence"},
-    ):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    _validate_observation_id(value["observation_id"])
-    _finite_number(value["offset_seconds"])
-    _validate_nonnegative(_finite_number(value["uncertainty_seconds"]))
-    if "confidence" in value and value["confidence"] not in ("approximate", "confirmed"):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-
-
-def _validate_observation_id(value: object) -> None:
-    if not isinstance(value, str):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    if not value:
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-
-
-def _finite_number(value: object) -> float:
-    if isinstance(value, bool):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    if not isinstance(value, (int, float)):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
-    return number
-
-
-def _validate_nonnegative(value: float) -> None:
-    if value < 0:
-        raise ReadyBundleError("ready manifest UTC mapping is invalid")
 
 
 def _nonnegative_int(value: object) -> int:

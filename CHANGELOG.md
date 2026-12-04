@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.26](https://github.com/j2h4u/omi-collector/compare/v1.1.25...v1.1.26) (2026-12-04)
+
+
+### Maintenance
+
+* **deps:** update development filelock to 4.3.3 ([#375](https://github.com/j2h4u/omi-collector/issues/375)) ([ed10caa](https://github.com/j2h4u/omi-collector/commit/ed10caa40844d8b3ffa057414d6b6ba1cab8beab))
+
 ## [1.1.25](https://github.com/j2h4u/omi-collector/compare/v1.1.24...v1.1.25) (2026-12-04)
 
 

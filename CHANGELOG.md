@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.25](https://github.com/j2h4u/omi-collector/compare/v1.1.24...v1.1.25) (2026-12-04)
+
+
+### Maintenance
+
+* **qa:** enforce locked smoke dependencies and exact CI results ([#373](https://github.com/j2h4u/omi-collector/issues/373)) ([3492eba](https://github.com/j2h4u/omi-collector/commit/3492eba9bf58d274bbbd46467e69507f8be01718))
+
 ## [1.1.24](https://github.com/j2h4u/omi-collector/compare/v1.1.23...v1.1.24) (2026-12-04)
 
 

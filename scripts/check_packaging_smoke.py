@@ -13,6 +13,32 @@ def _run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
+def _check_installed_wheel(workdir: Path, venv_python: Path, executable: Path, expected_version: str) -> None:
+    smoke_dir = workdir / "smoke"
+    smoke_dir.mkdir()
+    smoke_env = {**os.environ, "PYTHONSAFEPATH": "1"}
+    for variable in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+        smoke_env.pop(variable, None)
+    _run(
+        [
+            str(venv_python),
+            "-c",
+            ("import importlib.util; assert importlib.util.find_spec('omi_collector') is not None"),
+        ],
+        cwd=smoke_dir,
+        env=smoke_env,
+    )
+    _run([str(executable), "--help"], cwd=smoke_dir, env=smoke_env)
+    version_result = subprocess.run(
+        [str(executable), "--version"], capture_output=True, check=True, text=True, cwd=smoke_dir, env=smoke_env
+    )
+    if version_result.stdout.strip() != expected_version:
+        raise RuntimeError(
+            f"installed CLI version {version_result.stdout.strip()!r} does not match {expected_version!r}"
+        )
+    _run([str(executable), "health"], cwd=smoke_dir, env=smoke_env)
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[1]
     package_metadata = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -25,6 +51,7 @@ def main() -> int:
         workdir = Path(tmp)
         dist_dir = workdir / "dist"
         venv_dir = workdir / "venv"
+        constraints_file = workdir / "runtime-constraints.txt"
 
         _run(["uv", "build", "--wheel", "--out-dir", str(dist_dir), "--no-build-logs", str(repo_root)])
 
@@ -43,22 +70,40 @@ def main() -> int:
         if not venv_python.is_file():
             raise RuntimeError(f"venv python not found: {venv_python}")
 
-        install_env = {**os.environ, "UV_LINK_MODE": "copy"}
-        _run(["uv", "pip", "install", "--python", str(venv_python), str(wheel_files[0])], env=install_env)
         _run(
             [
-                str(venv_python),
-                "-c",
-                ("import importlib.util; assert importlib.util.find_spec('omi_collector') is not None"),
-            ]
+                "uv",
+                "export",
+                "--locked",
+                "--no-dev",
+                "--no-default-groups",
+                "--no-emit-project",
+                "--no-emit-workspace",
+                "--no-emit-local",
+                "--no-header",
+                "--no-annotate",
+                "--no-hashes",
+                "--no-editable",
+                "--output-file",
+                str(constraints_file),
+            ],
+            cwd=repo_root,
         )
-        _run([str(executable), "--help"])
-        version_result = subprocess.run([str(executable), "--version"], capture_output=True, check=True, text=True)
-        if version_result.stdout.strip() != expected_version:
-            raise RuntimeError(
-                f"installed CLI version {version_result.stdout.strip()!r} does not match {expected_version!r}"
-            )
-        _run([str(executable), "health"])
+        install_env = {**os.environ, "UV_LINK_MODE": "hardlink"}
+        _run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                str(venv_python),
+                "--constraint",
+                str(constraints_file),
+                str(wheel_files[0]),
+            ],
+            env=install_env,
+        )
+        _check_installed_wheel(workdir, venv_python, executable, expected_version)
 
     print("packaging smoke passed: wheel built, installed, CLI version, help, and health ran")
     return 0

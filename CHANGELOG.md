@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.28](https://github.com/j2h4u/omi-collector/compare/v1.1.27...v1.1.28) (2026-12-05)
+
+
+### Fixes
+
+* **ci:** merge attested release pull requests directly ([#379](https://github.com/j2h4u/omi-collector/issues/379)) ([1c631d3](https://github.com/j2h4u/omi-collector/commit/1c631d3c378c7337657d0f90f491bc5c46ed447b))
+
 ## [1.1.27](https://github.com/j2h4u/omi-collector/compare/v1.1.26...v1.1.27) (2026-12-04)
 
 

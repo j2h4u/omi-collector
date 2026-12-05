@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.29](https://github.com/j2h4u/omi-collector/compare/v1.1.28...v1.1.29) (2026-12-05)
+
+
+### Fixes
+
+* **ci:** run original release PR checks before merging ([#382](https://github.com/j2h4u/omi-collector/issues/382)) ([39dee81](https://github.com/j2h4u/omi-collector/commit/39dee819ca7d024bb5851ea7916672e45673fc7f))
+
 ## [1.1.28](https://github.com/j2h4u/omi-collector/compare/v1.1.27...v1.1.28) (2026-12-05)
 
 

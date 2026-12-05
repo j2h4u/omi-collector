@@ -237,12 +237,16 @@ def test_unique_prefix_before_frontier_does_not_block_later_source_after_restart
     assert (outcome.published[0].next_sequence, outcome.published[0].record_count) == (13, 1)
     assert _source_state(store.state_db, conflict_id) == ("blocked", "quarantine", "ready_overlap_conflict", 3, None)
     with closing(store.state_db.open_connection(read_only=True)) as connection:
-        assert connection.execute(
-            "SELECT retention_deadline FROM capture_source WHERE source_id=?", (conflict_id,)
-        ).fetchone()[0] is None
-        assert connection.execute(
-            "SELECT count(*) FROM capture_record WHERE source_id=?", (conflict_id,)
-        ).fetchone()[0] == 3
+        assert (
+            connection.execute(
+                "SELECT retention_deadline FROM capture_source WHERE source_id=?", (conflict_id,)
+            ).fetchone()[0]
+            is None
+        )
+        assert (
+            connection.execute("SELECT count(*) FROM capture_record WHERE source_id=?", (conflict_id,)).fetchone()[0]
+            == 3
+        )
         assert connection.execute("SELECT count(*) FROM publication_cohort").fetchone()[0] == 0
 
     restarted = StagingStore.from_paths(base.paths, state_db=base.state_db, publication_root=ready, config=config)

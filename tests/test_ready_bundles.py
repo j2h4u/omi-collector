@@ -281,13 +281,14 @@ def test_cached_old_sources_and_new_threshold_crossing_read_each_for_its_role(
         page_limit: int,
         custody: ready_bundles._TypedReadyCustody | None = None,
         precomputed: tuple[ready_bundles._TypedSlice, ...] = (),
+        frontier: ready_bundles._V2Frontier | None = None,
     ) -> tuple[ready_bundles._TypedSlice, ...]:
         precomputed_sources.extend(item.admission.snapshot.source_id for item in precomputed)
         if not precomputed:
-            return normalize(admissions, page_limit, custody, precomputed)
+            return normalize(admissions, page_limit, custody, precomputed, frontier)
         preflight_reads.extend(reads)
         reads.clear()
-        result = normalize(admissions, page_limit, custody, precomputed)
+        result = normalize(admissions, page_limit, custody, precomputed, frontier)
         normalization_reads.extend(reads)
         return result
 
@@ -362,10 +363,11 @@ def test_threshold_crossing_reuses_preflight_slice_for_full_normalization(
         page_limit: int,
         custody: ready_bundles._TypedReadyCustody | None = None,
         precomputed: tuple[ready_bundles._TypedSlice, ...] = (),
+        frontier: ready_bundles._V2Frontier | None = None,
     ) -> tuple[ready_bundles._TypedSlice, ...]:
         precomputed_sources.extend(item.admission.snapshot.source_id for item in precomputed)
         page_reads.clear()
-        result = normalize(admissions, page_limit, custody, precomputed)
+        result = normalize(admissions, page_limit, custody, precomputed, frontier)
         normalized_reads.extend(page_reads)
         return result
 

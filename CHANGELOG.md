@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.33](https://github.com/j2h4u/omi-collector/compare/v1.1.32...v1.1.33) (2026-12-05)
+
+
+### Fixes
+
+* **deps:** upgrade Bleak to 3.1.0 ([3c6f0a0](https://github.com/j2h4u/omi-collector/commit/3c6f0a0b642697942f1ca5e42afd416adeb198ca))
+
+
+### Maintenance
+
+* **deps:** refresh clone tools and test dependencies ([3c6f0a0](https://github.com/j2h4u/omi-collector/commit/3c6f0a0b642697942f1ca5e42afd416adeb198ca))
+
+
+### Tests
+
+* **cli:** keep version flag help accurate ([3c6f0a0](https://github.com/j2h4u/omi-collector/commit/3c6f0a0b642697942f1ca5e42afd416adeb198ca))
+
 ## [1.1.32](https://github.com/j2h4u/omi-collector/compare/v1.1.31...v1.1.32) (2026-12-05)
 
 

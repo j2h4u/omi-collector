@@ -512,6 +512,14 @@ def test_version_flag_reports_package_version() -> None:
     assert result.output.strip() == package_version()
 
 
+def test_help_shows_version_as_a_flag() -> None:
+    result = CliRunner().invoke(app, ["--help"], terminal_width=120)
+
+    assert result.exit_code == 0
+    version_line = next(line for line in result.output.splitlines() if "--version" in line)
+    assert " ".join(version_line.split()) == "│ --version Show the installed version and exit. │"
+
+
 def test_health_command_reports_ok() -> None:
     result = CliRunner().invoke(app, ["health"])
 

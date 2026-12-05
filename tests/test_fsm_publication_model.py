@@ -118,7 +118,7 @@ def test_generated_publication_ownership_and_fair_suffix(actions: list[str]) -> 
 @settings(max_examples=10, deadline=None)
 @given(gap=st.integers(min_value=2, max_value=5), late_offset=st.integers(min_value=1, max_value=4))
 def test_generated_frontier_preserves_late_custody(gap: int, late_offset: int) -> None:
-    """A unique late source remains sealed; exact old replay consumes no order."""
+    """A unique late source remains intact in quarantine; exact replay consumes no order."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
@@ -157,7 +157,13 @@ def test_generated_frontier_preserves_late_custody(gap: int, late_offset: int) -
                 finalize_public_audio_v2(store, (late,), ready, _options(ClockState(), last + 1))
             assert publication_contract_state(database).next_public_order == before
             source = store.get_source("d" * 32)
-            assert source is not None and source.lifecycle == "sealed_waiting"
+            assert source is not None and (source.source_type, source.lifecycle) == ("quarantine", "blocked")
+            assert tuple(record.raw_bytes for record in store.read_record_page("d" * 32)) == (_record(105),)
+            assert not finalize_public_audio_v2(
+                store, (late, replay), ready, _options(ClockState(), last + 1)
+            ).published
+            assert publication_contract_state(database).next_public_order == before
+            assert tuple(record.raw_bytes for record in store.read_record_page("d" * 32)) == (_record(105),)
             event(f"gap={gap},offset={late_offset}")
         finally:
             store.close()

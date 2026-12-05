@@ -947,12 +947,20 @@ def test_v2_blocks_late_unique_record_after_gap_but_accepts_exact_replay(
     finalize_public_audio_v2(store, (_source(store, "b" * 32, 12, (last,)),), ready, _options(ClockState(), 13))
     replay = _source(store, "c" * 32, 10, (first,))
     assert finalize_public_audio_v2(store, (replay,), ready, _options(ClockState(), 13)).published == ()
-    late = _source(store, "d" * 32, 11, (_record(101),))
+    late_record = _record(101)
+    late = _source(store, "d" * 32, 11, (late_record,))
     with pytest.raises(ReadyBundleError, match="committed v2 frontier"):
         finalize_public_audio_v2(store, (late,), ready, _options(ClockState(), 13))
     assert publication_contract_state(database).next_public_order == 2
     retained = store.get_source("d" * 32)
-    assert retained is not None and retained.lifecycle == "sealed_waiting"
+    assert retained is not None and (retained.source_type, retained.lifecycle) == ("quarantine", "blocked")
+    assert tuple(record.raw_bytes for record in store.read_record_page("d" * 32)) == (late_record,)
+    assert not finalize_public_audio_v2(store, (late, replay), ready, _options(ClockState(), 13)).published
+    assert publication_contract_state(database).next_public_order == 2
+    newer = _source(store, "e" * 32, 13, (_record(103),))
+    outcome = finalize_public_audio_v2(store, (late, newer), ready, _options(ClockState(), 14))
+    assert len(outcome.published) == 1 and outcome.published[0].next_sequence == 14
+    assert tuple(record.raw_bytes for record in store.read_record_page("d" * 32)) == (late_record,)
 
 
 def test_overlapping_subthreshold_sources_reuse_authenticated_count(

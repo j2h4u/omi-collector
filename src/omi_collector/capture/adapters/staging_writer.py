@@ -276,10 +276,6 @@ class StagingWriter:
             return result if result.record_count else None
         if result.record_count == 0:
             self._store.quarantine_attempt_source(self._attempt.attempt_id)
-            self._store.mark_quarantine_unprocessable(
-                self._attempt.attempt_id,
-                "device cursor advanced before any durable records",
-            )
             self._sealed = True
             return None
         self._prefix_published = True

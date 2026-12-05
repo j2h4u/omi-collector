@@ -15,7 +15,7 @@ from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import CaptureSource
 from omi_collector.capture.adapters.staging_contract import AttemptStateError, StagingError
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
-from staging_test_factory import StagingStore
+from staging_test_factory import StagingStore, seed_legacy_terminal
 
 
 def _store(tmp_path: Path) -> StagingStore:
@@ -75,9 +75,17 @@ def test_sweep_commit_failure_rolls_back_expiry_and_compaction_debt(
 ) -> None:
     store = _store(tmp_path)
     attempt, source_id = _seed_quarantine(store)
-    store.mark_quarantine_unprocessable(source_id, "expired quarantine evidence")
+    seed_legacy_terminal(store, source_id, "expired quarantine evidence")
     store.state_db.put(StateKind.COMPACTION, "current", {"generation": 7, "pending": False})
     with closing(store.state_db.open_connection()) as connection:
+        connection.execute(
+            "UPDATE capture_source SET quarantine_disposition='published_prefix' WHERE source_id=?", (source_id,)
+        )
+        connection.execute(
+            "INSERT INTO capture_conflict(source_id, chunk_ordinal, leg_generation, absolute_byte_offset, reason, bytes) "
+            "VALUES (?, 0, 1, 0, 'replay_mismatch', X'01')",
+            (source_id,),
+        )
         connection.execute("UPDATE capture_source SET retention_deadline = '0' WHERE source_id = ?", (source_id,))
         connection.commit()
     debt_before = store.state_db.get(StateKind.COMPACTION, "current")

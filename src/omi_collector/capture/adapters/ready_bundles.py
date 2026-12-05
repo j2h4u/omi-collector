@@ -1536,7 +1536,7 @@ def _finalize_public_audio_v2(
             )
         try:
             slices = _normalize_typed_admissions(
-                admissions, options.page_limit, custody_cache.custody, () if summary is None else summary[1]
+                admissions, options.page_limit, custody_cache.custody, () if summary is None else summary[1], frontier
             )
         except _TypedAdmissionConflictError as error:
             admission = next(item for item in admissions if item.snapshot.source_id == error.source_id)
@@ -2345,6 +2345,7 @@ def _normalize_typed_admissions(
     page_limit: int,
     custody: _TypedReadyCustody | None = None,
     precomputed: tuple[_TypedSlice, ...] = (),
+    frontier: _V2Frontier | None = None,
 ) -> tuple[_TypedSlice, ...]:
     normalized: list[_TypedSlice] = []
     ends: list[int] = []
@@ -2370,6 +2371,10 @@ def _normalize_typed_admissions(
             )
         except (ConflictingOverlapError, _TypedCustodyConflictError) as error:
             raise _TypedAdmissionConflictError(admission.snapshot.source_id, str(error)) from error
+        if frontier is not None and any(item.start_sequence <= frontier.sequence for item in ready_unique):
+            raise _TypedAdmissionConflictError(
+                admission.snapshot.source_id, "unique source records precede the committed v2 frontier"
+            )
         for ready_slice in ready_unique:
             index = bisect_right(ends, ready_slice.start_sequence)
             for unique in _unique_against_typed(ready_slice, normalized, index, page_limit):

@@ -734,48 +734,11 @@ class QuarantineMaintenance:
         if kind == "deferred":
             deferred = quarantine_transition(state, QuarantineEvent.DEFER)
             return _SalvageResult.DEFER if deferred.action is QuarantineAction.WAIT else _SalvageResult.CONTINUE
-        if kind == "unprocessable":
-            pending = quarantine_transition(state, QuarantineEvent.CLASSIFIED_UNPROCESSABLE)
-            if pending.action is not QuarantineAction.MARK_UNPROCESSABLE:
-                return _SalvageResult.CONTINUE
-            marked = await self._mark_quarantine(
-                source,
-                self._staging.mark_quarantine_unprocessable,
-                "quarantine_unprocessable",
-                str(error),
-            )
-            quarantine_transition(
-                pending.state,
-                QuarantineEvent.MARK_COMMITTED if marked else QuarantineEvent.MARK_FAILED,
-            )
-            return _SalvageResult.CONTINUE
         retry = quarantine_transition(state, QuarantineEvent.RETRYABLE_FAILURE)
         if retry.action is not QuarantineAction.KEEP:
             return _SalvageResult.CONTINUE
         self._runtime.debug_exception("quarantine_prefix_publish_retryable", error, source=source)
         return _SalvageResult.RETRY
-
-    async def _mark_quarantine(
-        self,
-        source: str,
-        marker: Callable[[str, str], None],
-        event: str,
-        reason: str,
-    ) -> bool:
-        try:
-            await joined_to_thread(marker, source, reason)
-        except FatalInternalAudioStorageError:
-            raise
-        except Exception as marking_error:  # noqa: BLE001 - source remains safe
-            self._runtime.debug_exception(
-                "quarantine_invalid_marker_preserved",
-                marking_error,
-                source=source,
-            )
-            return False
-        else:
-            self._runtime.debug_event(event, source=source)
-            return True
 
     async def _quarantine_pending(
         self,

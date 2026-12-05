@@ -120,6 +120,14 @@ class BleScanIncidentStore:
 def read_ble_scan_incident(state_db: StateDB | StateTransaction) -> dict[str, object] | None:
     """Return the bounded current-or-latest incident metadata for projections."""
     incident = state_db.get(StateKind.BLE_SCAN_INCIDENT, _OPEN)
+    history = state_db.get(StateKind.BLE_SCAN_INCIDENT, _HISTORY) if incident is None else None
+    return project_ble_scan_incident(incident, history)
+
+
+def project_ble_scan_incident(
+    incident: dict[str, object] | None, history: dict[str, object] | None
+) -> dict[str, object] | None:
+    """Project an already-read current or latest incident."""
     if incident is not None:
         context = incident.get("context")
         return {
@@ -129,7 +137,6 @@ def read_ble_scan_incident(state_db: StateDB | StateTransaction) -> dict[str, ob
             "detected_at": incident.get("detected_at"),
             "resolved_at": None,
         }
-    history = state_db.get(StateKind.BLE_SCAN_INCIDENT, _HISTORY)
     entries = history.get("entries") if history is not None else None
     if not _is_list(entries) or not entries or not _is_dict(entries[-1]):
         return None
@@ -182,10 +189,17 @@ class ScanDiagnosticsFacade:
             return {"hci": {"available": False, "failure": "generation_unavailable"}, "bluez": _unavailable()}
         hci: dict[str, object]
         try:
+            started, before = self._worker.probe_marker()
             available = await self._worker.probe(worker_generation)
             if self._generation != generation or self._worker.generation != worker_generation:
                 return {"hci": {"available": False, "failure": "generation_unavailable"}, "bluez": _unavailable()}
+            ended, after = self._worker.probe_marker()
             hci = self._worker.snapshot()
+            hci["probe"] = {
+                "started_monotonic": started,
+                "ended_monotonic": ended,
+                "counts_delta": {name: count - before[name] for name, count in after.items()} if available else None,
+            }
             if not available:
                 hci.update({"available": False, "radio_evidence_available": False})
         except Exception as error:  # noqa: BLE001 - diagnostic availability cannot affect collection

@@ -419,8 +419,6 @@ class StagingPort(Protocol):
 
     def quarantine_state(self, source: str) -> QuarantineState: ...
 
-    def mark_quarantine_unprocessable(self, source: str, reason: str) -> None: ...
-
 
 QuarantineErrorKind = Literal["unprocessable", "deferred", "retryable"]
 

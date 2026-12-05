@@ -1190,13 +1190,6 @@ class StagingStore:
     def quarantine_state(self, source: str) -> QuarantineState:
         return quarantine._quarantine_state(self._filesystem, source)
 
-    def mark_quarantine_unprocessable(self, source: str, reason: str) -> None:
-        quarantine.mark_quarantine_unprocessable(
-            self._filesystem,
-            source,
-            reason,
-        )
-
     def admit_quarantined_prefix(
         self, source: str, *, should_defer: Callable[[], bool] = _never_defer
     ) -> quarantine.QuarantinePrefixAdmission:

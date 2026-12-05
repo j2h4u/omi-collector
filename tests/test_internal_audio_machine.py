@@ -14,7 +14,6 @@ from omi_collector.capture.domain.internal_audio_machine import (
     AuthenticatedConflict,
     Barrier,
     BeginRetirement,
-    CanonicalExpiry,
     CertifiedPrefix,
     CohortAction,
     CohortConflict,
@@ -272,24 +271,11 @@ def test_quarantine_prefix_below_threshold_survives_72h() -> None:
     )
 
 
-def test_quarantine_residue_and_canonical_expiry_have_distinct_custody_guards() -> None:
+def test_quarantine_residue_and_classification_guards() -> None:
     assert quarantine_transition(QuarantineDisposition.UNCLASSIFIED, ResidualExpiry()).action is QuarantineAction.REFUSE
     assert (
         quarantine_transition(QuarantineDisposition.PUBLISHED_PREFIX, ResidualExpiry(terminal=False)).action
         is QuarantineAction.REFUSE
-    )
-    for disposition in (QuarantineDisposition.UNCLASSIFIED, QuarantineDisposition.PUBLISHED_PREFIX):
-        assert quarantine_transition(disposition, CanonicalExpiry(AudioPhase.BLOCKED)).action is QuarantineAction.REFUSE
-    for event in (
-        CanonicalExpiry(AudioPhase.COVERED),
-        CanonicalExpiry(AudioPhase.BLOCKED, age_expired=False),
-        CanonicalExpiry(AudioPhase.BLOCKED, cohort_references=True),
-        CanonicalExpiry(AudioPhase.BLOCKED, stage_references=True),
-    ):
-        assert quarantine_transition(QuarantineDisposition.UNPROCESSABLE, event).action is not QuarantineAction.RETIRE
-    assert (
-        quarantine_transition(QuarantineDisposition.UNPROCESSABLE, CanonicalExpiry(AudioPhase.BLOCKED)).action
-        is QuarantineAction.RETIRE
     )
     assert (
         quarantine_transition(QuarantineDisposition.UNCLASSIFIED, QuarantineOpened(1)).action is QuarantineAction.KEEP
@@ -334,7 +320,6 @@ def test_quarantine_event_matrix_refuses_unsupported_disposition_changes() -> No
         CertifiedPrefix(),
         MarkUnprocessable("invalid bytes"),
         ResidualExpiry(),
-        CanonicalExpiry(AudioPhase.BLOCKED),
     )
     assert {type(event) for event in events} == set(get_args(QuarantineEvent))
     allowed = {
@@ -344,7 +329,6 @@ def test_quarantine_event_matrix_refuses_unsupported_disposition_changes() -> No
         (QuarantineDisposition.UNCLASSIFIED, ResidualExpiry),
         (QuarantineDisposition.PUBLISHED_PREFIX, ResidualExpiry),
         (QuarantineDisposition.UNPROCESSABLE, ResidualExpiry),
-        (QuarantineDisposition.UNPROCESSABLE, CanonicalExpiry),
     }
     for disposition, event in product(QuarantineDisposition, events):
         decision = quarantine_transition(disposition, event)

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.30](https://github.com/j2h4u/omi-collector/compare/v1.1.29...v1.1.30) (2026-12-05)
+
+
+### Fixes
+
+* **test:** start shutdown observer checks without fork ([#384](https://github.com/j2h4u/omi-collector/issues/384)) ([e9bd0d2](https://github.com/j2h4u/omi-collector/commit/e9bd0d29d034cc9b37d53100c6d633292b136f99))
+
 ## [1.1.29](https://github.com/j2h4u/omi-collector/compare/v1.1.28...v1.1.29) (2026-12-05)
 
 

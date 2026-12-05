@@ -21,7 +21,17 @@ def _write_report(path: Path, files: dict[Path, dict[str, tuple[int, int]]]) -> 
                 "files": {
                     str(file_path): {
                         "functions": {
-                            name: {"summary": {"covered_lines": covered, "num_statements": statements}}
+                            name: {
+                                "start_line": next(
+                                    (
+                                        i
+                                        for i, line in enumerate(file_path.read_text().splitlines(), 1)
+                                        if f"def {name.rsplit('.', 1)[-1]}(" in line
+                                    ),
+                                    999,
+                                ),
+                                "summary": {"covered_lines": covered, "num_statements": statements},
+                            }
                             for name, (covered, statements) in functions.items()
                         }
                     }
@@ -160,12 +170,12 @@ def test_single_source_file_uses_file_name(tmp_path: Path) -> None:
         None,
         {},
         {"functions": {"simple": {}}},
-        {"functions": {"simple": {"summary": {"covered_lines": 0}}}},
-        {"functions": {"simple": {"summary": {"covered_lines": 0, "num_statements": -1}}}},
-        {"functions": {"simple": {"summary": {"covered_lines": -1, "num_statements": 1}}}},
-        {"functions": {"simple": {"summary": {"covered_lines": 2, "num_statements": 1}}}},
-        {"functions": {"simple": {"summary": {"covered_lines": True, "num_statements": 1}}}},
-        {"functions": {"simple": {"summary": {"covered_lines": 0, "num_statements": True}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": 0}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": 0, "num_statements": -1}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": -1, "num_statements": 1}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": 2, "num_statements": 1}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": True, "num_statements": 1}}}},
+        {"functions": {"simple": {"start_line": 1, "summary": {"covered_lines": 0, "num_statements": True}}}},
     ],
 )
 def test_invalid_coverage_data_fails_cleanly(

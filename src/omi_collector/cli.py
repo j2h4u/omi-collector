@@ -297,7 +297,9 @@ def _valid_received_progress(progress: dict[str, object]) -> bool:
     ) <= cast(int, progress["total_bytes"])
 
 
-def _busy_progress(loaded: OperatorConfig, service: dict[str, object], boot_id: str) -> dict[str, object] | None:
+def _busy_progress(
+    loaded: OperatorConfig, service: dict[str, object], boot_id: str
+) -> tuple[dict[str, object], int] | None:
     from omi_collector.operator_status import _active_transfer
 
     pid = service.get("main_pid")
@@ -333,7 +335,7 @@ def _busy_progress(loaded: OperatorConfig, service: dict[str, object], boot_id: 
             or not _valid_received_progress(progress)
         ):
             return None
-        return _active_transfer(progress)
+        return _active_transfer(progress), math.floor(age)
     except TypeError, ValueError, KeyError, OverflowError:
         return None
 
@@ -1162,7 +1164,7 @@ def device_status(
             raise typer.Exit(code=1) from error
         result = {
             "status": "partial",
-            "runtime": {"state": "transferring", "transfer": progress},
+            "runtime": {"state": "transferring", "transfer": progress[0], "updated_age_seconds": progress[1]},
             "transfer_basis": "received_not_durable",
             "database_sections": "unavailable",
         }

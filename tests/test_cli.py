@@ -1737,6 +1737,7 @@ def test_busy_status_reports_only_fresh_progress(monkeypatch: pytest.MonkeyPatch
     payload = cast(dict[str, object], json.loads(result.stdout))
     assert payload["status"] == "partial"
     assert payload["database_sections"] == "unavailable"
+    assert 0 <= cast(int, cast(dict[str, object], payload["runtime"])["updated_age_seconds"]) <= 30
     assert (
         cast(dict[str, object], cast(dict[str, object], payload["runtime"])["transfer"])["payload_bytes"]
         == _sync_progress().payload_bytes

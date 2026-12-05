@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import signal
 import socket
 import sqlite3
@@ -513,11 +515,18 @@ def test_version_flag_reports_package_version() -> None:
 
 
 def test_help_shows_version_as_a_flag() -> None:
-    result = CliRunner().invoke(app, ["--help"], terminal_width=120)
+    result = subprocess.run(
+        [sys.executable, "-c", "from omi_collector.cli import app; app()", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "COLUMNS": "120"},
+    )
 
-    assert result.exit_code == 0
-    version_line = next(line for line in result.output.splitlines() if "--version" in line)
-    assert " ".join(version_line.split()) == "│ --version Show the installed version and exit. │"
+    assert result.returncode == 0
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert "--version" in output, output
+    assert re.search(r"--version\s+Show the installed version and exit\.", output), output
 
 
 def test_health_command_reports_ok() -> None:

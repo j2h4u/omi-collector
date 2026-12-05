@@ -141,7 +141,7 @@ jobs:
               ;;
           esac
 
-      - name: Attest release PR checks and merge
+      - name: Approve release PR checks and merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -150,15 +150,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          mapfile -t release_prs < <(gh api \
+          release_rows="$(gh api \
             "repos/${REPOSITORY}/pulls?state=open&base=main&per_page=100" \
             | jq -r --arg repository "${REPOSITORY}" --arg release_branch "${RELEASE_BRANCH}" \
-              '.[] | select(.head.repo.full_name == $repository and .head.ref == $release_branch and .user.login == "github-actions[bot]") | [.number, .head.ref, .head.sha, .base.sha] | @tsv')
+              '.[] | select(.head.repo.full_name == $repository and .head.ref == $release_branch and .user.login == "github-actions[bot]") | [.number, .head.ref, .head.sha, .base.sha] | @tsv')"
 
-          if [ "${#release_prs[@]}" -eq 0 ]; then
-            echo "No open release-please PR; nothing to dispatch"
+          if [ -z "${release_rows}" ]; then
+            echo "No open release-please PR; nothing to merge"
             exit 0
           fi
+          mapfile -t release_prs <<< "${release_rows}"
           if [ "${#release_prs[@]}" -ne 1 ]; then
             echo "::error::expected one open release-please PR, found ${#release_prs[@]}"
             exit 1
@@ -166,129 +167,109 @@ jobs:
 
           IFS=$'\t' read -r pr_number head_ref head_sha base_sha <<< "${release_prs[0]}"
           release_pr="$(gh api "repos/${REPOSITORY}/pulls/${pr_number}")"
+          if ! jq -e --arg repo "${REPOSITORY}" --arg head "${head_sha}" --arg base "${base_sha}" \
+            --arg branch "${head_ref}" '.state == "open" and .user.login == "github-actions[bot]"
+            and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+            and (.head.repo.id | type) == "number" and .head.repo.id == .base.repo.id
+            and .head.ref == $branch and .base.ref == "main"
+            and .head.sha == $head and .base.sha == $base' <<< "${release_pr}" >/dev/null; then
+            echo '::error::release PR identity changed before workflow approval'
+            exit 1
+          fi
+          repo_id="$(jq -r '.base.repo.id' <<< "${release_pr}")"
           pr_title="$(jq -r '.title' <<< "${release_pr}")"
-          pr_body="$(jq -r '.body' <<< "${release_pr}")"
-          head_repo="$(jq -r '.head.repo.full_name' <<< "${release_pr}")"
-          pr_author="$(jq -r '.user.login' <<< "${release_pr}")"
-          contexts=(ci "Analyze Python" dependency-review squash-contract)
-          declare -A dispatch_started_at existing_run_ids
-
+          pr_body="$(jq -r '.body // ""' <<< "${release_pr}")"
           publish_status() {
-            local context="$1" state="$2" description="$3"
+            local state="$1" description="$2"
             gh api --method POST "repos/${REPOSITORY}/statuses/${head_sha}" \
               -f state="${state}" \
-              -f context="${context}" \
+              -f context=squash-contract \
               -f description="${description}" \
               -f target_url="${RUN_URL}" >/dev/null
           }
 
-          dispatch_workflow() {
-            local workflow_id="$1"
-            dispatch_started_at["${workflow_id}"]="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            existing_run_ids["${workflow_id}"]="$(gh api \
-              "repos/${REPOSITORY}/actions/workflows/${workflow_id}/runs?event=workflow_dispatch&branch=${head_ref}&per_page=100" \
-              --jq '[.workflow_runs[].id]')"
-            case "${workflow_id}" in
-              ci.yml)
-                gh api --method POST "repos/${REPOSITORY}/actions/workflows/${workflow_id}/dispatches" \
-                  -f ref="${head_ref}" \
-                  -f "inputs[release_attestation]=true" \
-                  -f "inputs[pr_title]=${pr_title}" \
-                  -f "inputs[pr_body]=${pr_body}" \
-                  -f "inputs[base_sha]=${base_sha}" \
-                  -f "inputs[head_sha]=${head_sha}" \
-                  -f "inputs[head_ref]=${head_ref}" \
-                  -f "inputs[head_repo]=${head_repo}" \
-                  -f "inputs[pr_author]=${pr_author}"
-                ;;
-              dependency-review.yml)
-                gh api --method POST "repos/${REPOSITORY}/actions/workflows/${workflow_id}/dispatches" \
-                  -f ref="${head_ref}" \
-                  -f "inputs[base-ref]=${base_sha}" \
-                  -f "inputs[head-ref]=${head_sha}"
-                ;;
-              *)
-                gh api --method POST "repos/${REPOSITORY}/actions/workflows/${workflow_id}/dispatches" \
-                  -f ref="${head_ref}"
-                ;;
-            esac
-          }
-
-          wait_for_workflow() {
-            local workflow_id="$1" workflow_name="$2" run_id="" status conclusion
-            while [ -z "${run_id}" ]; do
-              run_id="$(gh api \
-                "repos/${REPOSITORY}/actions/workflows/${workflow_id}/runs?event=workflow_dispatch&branch=${head_ref}&per_page=100" \
-                | jq -r --arg workflow_name "${workflow_name}" --arg head_ref "${head_ref}" --arg head_sha "${head_sha}" \
-                  --arg started_at "${dispatch_started_at[${workflow_id}]}" --argjson existing "${existing_run_ids[${workflow_id}]}" '
-                  [.workflow_runs[]
-                   | select(.name == $workflow_name and .event == "workflow_dispatch" and .head_branch == $head_ref and .head_sha == $head_sha and .created_at >= $started_at)
-                   | .id as $id
-                   | select($existing | index($id) | not)
-                   | $id]
-                  | sort | last // empty')"
-              if [ -n "${run_id}" ]; then
-                break
-              fi
-              [ "$(date +%s)" -lt "${deadline}" ] || return 1
-              sleep 10
-            done
-            while :; do
-              IFS=$'\t' read -r status conclusion < <(gh api \
-                "repos/${REPOSITORY}/actions/runs/${run_id}" --jq '[.status, (.conclusion // "")] | @tsv')
-              if [ "${status}" = completed ]; then
-                [ "${conclusion}" = success ]
-                return
-              fi
-              [ "$(date +%s)" -lt "${deadline}" ] || return 1
-              sleep 10
-            done
-          }
-
           deadline="$(( $(date +%s) + 1800 ))"
-          for context in "${contexts[@]}"; do
-            publish_status "${context}" pending "release PR check attestation is running"
+          declare -A run_ids approved
+          workflows=(ci.yml codeql.yml dependency-review.yml)
+          while :; do
+            all_succeeded=true
+            for workflow in "${workflows[@]}"; do
+              if [ -z "${run_ids[${workflow}]:-}" ]; then
+                runs="$(gh api \
+                  "repos/${REPOSITORY}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head_sha}&per_page=100")"
+                run_ids["${workflow}"]="$(jq -r --arg repo "${REPOSITORY}" --arg head "${head_sha}" \
+                  --arg base "${base_sha}" --arg branch "${head_ref}" --argjson number "${pr_number}" --argjson repo_id "${repo_id}" '
+                  [.workflow_runs[] | select(.event == "pull_request" and .actor.login == "github-actions[bot]"
+                    and .head_repository.full_name == $repo and .head_branch == $branch and .head_sha == $head
+                    and any(.pull_requests[]?; .number == $number and .head.sha == $head and .base.sha == $base
+                      and .head.repo.id == $repo_id and .base.repo.id == $repo_id))
+                   | .id] | max // empty' <<< "${runs}")"
+              fi
+              run_id="${run_ids[${workflow}]:-}"
+              if [ -z "${run_id}" ]; then
+                all_succeeded=false
+                continue
+              fi
+              run="$(gh api "repos/${REPOSITORY}/actions/runs/${run_id}")"
+              status="$(jq -r '.status' <<< "${run}")"
+              conclusion="$(jq -r '.conclusion // ""' <<< "${run}")"
+              if [ "${conclusion}" = action_required ] || [ "${status}" = action_required ]; then
+                if [ -z "${approved[${workflow}]:-}" ]; then
+                  gh api --method POST "repos/${REPOSITORY}/actions/runs/${run_id}/approve" >/dev/null
+                  echo "Approved ${workflow} run ${run_id}"
+                  approved["${workflow}"]=true
+                fi
+                all_succeeded=false
+              elif [ "${status}" = completed ]; then
+                if [ "${conclusion}" != success ]; then
+                  echo "::error::${workflow} run ${run_id} concluded ${conclusion}"
+                  exit 1
+                fi
+              else
+                all_succeeded=false
+              fi
+            done
+            [ "${all_succeeded}" = false ] || break
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo '::error::timed out waiting for release PR workflows'
+              exit 1
+            fi
+            sleep 10
           done
-
-          if ! dispatch_workflow ci.yml; then
-            publish_status ci failure "release PR CI dispatch failed"
-            exit 1
-          fi
-          if ! dispatch_workflow codeql.yml; then
-            publish_status "Analyze Python" failure "release PR CodeQL dispatch failed"
-            exit 1
-          fi
-          if ! dispatch_workflow dependency-review.yml; then
-            publish_status dependency-review failure "release PR dependency review dispatch failed"
-            exit 1
-          fi
-
-          if ! wait_for_workflow ci.yml CI; then
-            publish_status ci failure "release PR CI attestation failed"
-            exit 1
-          fi
-          if ! wait_for_workflow codeql.yml CodeQL; then
-            publish_status "Analyze Python" failure "release PR CodeQL attestation failed"
-            exit 1
-          fi
-          if ! wait_for_workflow dependency-review.yml "Dependency review"; then
-            publish_status dependency-review failure "release PR dependency review attestation failed"
-            exit 1
-          fi
 
           if ! squash_settings="$(gh api "repos/${REPOSITORY}" \
             --jq '[.squash_merge_commit_title, .squash_merge_commit_message] | @tsv')"; then
-            publish_status squash-contract failure "repository squash settings could not be verified"
+            publish_status failure "repository squash settings could not be verified"
             exit 1
           fi
           if [ "${squash_settings}" != $'PR_TITLE\tBLANK' ]; then
-            publish_status squash-contract failure "repository squash settings do not match the release contract"
+            publish_status failure "repository squash settings do not match the release contract"
             echo "::error::repository squash settings must be PR_TITLE and BLANK (found ${squash_settings})"
             exit 1
           fi
 
-          for context in "${contexts[@]}"; do
-            publish_status "${context}" success "release PR check attestation succeeded"
+          publish_status success "repository squash settings match the release contract"
+
+          while :; do
+            current_pr="$(gh api "repos/${REPOSITORY}/pulls/${pr_number}")"
+            if ! jq -e --arg head "${head_sha}" --arg base "${base_sha}" --arg branch "${head_ref}" \
+              --arg repo "${REPOSITORY}" --arg title "${pr_title}" --arg body "${pr_body}" '
+              .state == "open" and .head.sha == $head and .base.sha == $base and .base.ref == "main"
+              and .head.ref == $branch and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+              and .user.login == "github-actions[bot]" and .title == $title and (.body // "") == $body' <<< "${current_pr}" >/dev/null; then
+              echo "::error::release PR identity, head, base, or state changed"
+              exit 1
+            fi
+            merge_state="$(gh pr view "${pr_number}" --repo "${REPOSITORY}" --json mergeStateStatus --jq '.mergeStateStatus')"
+            case "${merge_state}" in
+              CLEAN) break ;;
+              BEHIND|DIRTY) echo "::error::release PR cannot merge: ${merge_state}"; exit 1 ;;
+            esac
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "::error::timed out waiting for release PR merge readiness (${merge_state})"
+              exit 1
+            fi
+            sleep 10
           done
 
           gh pr merge "${pr_number}" --squash \

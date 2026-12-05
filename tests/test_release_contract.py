@@ -408,53 +408,30 @@ def test_release_merge_is_bound_to_repository_and_observed_head() -> None:
     assert '--match-head-commit "${head_sha}"' in _RELEASE_WORKFLOW
 
 
-def test_release_attestation_requires_exact_release_pr_workflow_runs() -> None:
-    assert "statuses: write" in _RELEASE_WORKFLOW
-    assert 'contexts=(ci "Analyze Python" dependency-review squash-contract)' in _RELEASE_WORKFLOW
-    assert '"repos/${REPOSITORY}/statuses/${head_sha}"' in _RELEASE_WORKFLOW
-    assert "event=workflow_dispatch&branch=${head_ref}" in _RELEASE_WORKFLOW
-    assert "--jq --arg" not in _RELEASE_WORKFLOW
-    assert "| jq -r --arg workflow_name" in _RELEASE_WORKFLOW
-    assert '.event == "workflow_dispatch"' in _RELEASE_WORKFLOW
-    assert ".head_branch == $head_ref" in _RELEASE_WORKFLOW
-    assert ".head_sha == $head_sha" in _RELEASE_WORKFLOW
-    assert ".created_at >= $started_at" in _RELEASE_WORKFLOW
-    assert "| select($existing | index($id) | not)\n                   | $id]" in _RELEASE_WORKFLOW
-    assert "wait_for_workflow ci.yml CI" in _RELEASE_WORKFLOW
-    assert "wait_for_workflow codeql.yml CodeQL" in _RELEASE_WORKFLOW
-    assert 'wait_for_workflow dependency-review.yml "Dependency review"' in _RELEASE_WORKFLOW
+def test_release_uses_native_runs_for_exact_release_pr() -> None:
+    assert "workflows=(ci.yml codeql.yml dependency-review.yml)" in _RELEASE_WORKFLOW
+    assert "event=pull_request&head_sha=${head_sha}" in _RELEASE_WORKFLOW
+    assert '.actor.login == "github-actions[bot]"' in _RELEASE_WORKFLOW
+    assert ".head_repository.full_name == $repo" in _RELEASE_WORKFLOW
+    assert ".number == $number and .head.sha == $head and .base.sha == $base" in _RELEASE_WORKFLOW
+    assert "actions/runs/${run_id}/approve" in _RELEASE_WORKFLOW
+    assert '[ "${conclusion}" != success ]' in _RELEASE_WORKFLOW
+    assert "dispatch_workflow()" not in _RELEASE_WORKFLOW
+    assert "context=squash-contract" in _RELEASE_WORKFLOW
 
 
-def test_release_attestation_fails_before_merge_and_only_then_succeeds() -> None:
+def test_release_waits_for_native_checks_and_clean_merge_state() -> None:
     merge_at = _RELEASE_WORKFLOW.index('gh pr merge "${pr_number}" --squash')
-    squash_check_at = _RELEASE_WORKFLOW.index('if ! squash_settings="$(gh api "repos/${REPOSITORY}"')
-    assert "squash_merge_commit_title" in _RELEASE_WORKFLOW
-    assert "squash_merge_commit_message" in _RELEASE_WORKFLOW
+    assert _RELEASE_WORKFLOW.index('[ "${all_succeeded}" = false ] || break') < merge_at
+    assert (
+        _RELEASE_WORKFLOW.index('publish_status success "repository squash settings match the release contract"')
+        < merge_at
+    )
+    assert _RELEASE_WORKFLOW.index("CLEAN) break") < merge_at
+    assert "BEHIND|DIRTY)" in _RELEASE_WORKFLOW
+    assert ".head.sha == $head and .base.sha == $base" in _RELEASE_WORKFLOW
+    assert '.title == $title and (.body // "") == $body' in _RELEASE_WORKFLOW
     assert "PR_TITLE\\tBLANK" in _RELEASE_WORKFLOW
-    assert (
-        _RELEASE_WORKFLOW.index(
-            'publish_status squash-contract failure "repository squash settings could not be verified"'
-        )
-        < merge_at
-    )
-    assert squash_check_at < _RELEASE_WORKFLOW.index(
-        'publish_status "${context}" success "release PR check attestation succeeded"'
-    )
-    assert _RELEASE_WORKFLOW.index('publish_status ci failure "release PR CI attestation failed"') < merge_at
-    assert (
-        _RELEASE_WORKFLOW.index('publish_status "Analyze Python" failure "release PR CodeQL attestation failed"')
-        < merge_at
-    )
-    assert (
-        _RELEASE_WORKFLOW.index(
-            'publish_status dependency-review failure "release PR dependency review attestation failed"'
-        )
-        < merge_at
-    )
-    assert (
-        _RELEASE_WORKFLOW.index('publish_status "${context}" success "release PR check attestation succeeded"')
-        < merge_at
-    )
 
 
 def test_attested_ci_dispatch_replays_the_release_pr_contract_on_exact_head() -> None:

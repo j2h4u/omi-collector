@@ -1677,9 +1677,7 @@ def _blocked_finalizer_child(
 def _assert_blocked_worker_does_not_hold_process_open(
     target: Callable[[_ProcessSignal, _ProcessSignal, str], None],
 ) -> None:
-    if "fork" not in multiprocessing.get_all_start_methods():
-        pytest.skip("public observer process-exit check requires fork")
-    context = multiprocessing.get_context("fork")
+    context = multiprocessing.get_context("spawn")
     entered = context.Event()
     close_returned = context.Event()
     module_path = str(Path(ble_link_observability.__file__).resolve())

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.34](https://github.com/j2h4u/omi-collector/compare/v1.1.33...v1.1.34) (2026-12-05)
+
+
+### Fixes
+
+* report live transfer progress when status database is busy ([7bb6fb5](https://github.com/j2h4u/omi-collector/commit/7bb6fb5a90df0323ed38b3b5a99ed5fe87e79dd7))
+
 ## [1.1.33](https://github.com/j2h4u/omi-collector/compare/v1.1.32...v1.1.33) (2026-12-05)
 
 

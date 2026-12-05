@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.32](https://github.com/j2h4u/omi-collector/compare/v1.1.31...v1.1.32) (2026-12-05)
+
+
+### Fixes
+
+* **ble:** record bounded probe evidence ([a6927ad](https://github.com/j2h4u/omi-collector/commit/a6927adece1b952d1dd5a616970e2b2620ff8577))
+* **capture:** isolate late sources at the publication frontier ([a6927ad](https://github.com/j2h4u/omi-collector/commit/a6927adece1b952d1dd5a616970e2b2620ff8577))
+* **capture:** preserve accepted audio through quarantine expiry ([a6927ad](https://github.com/j2h4u/omi-collector/commit/a6927adece1b952d1dd5a616970e2b2620ff8577))
+* **status:** avoid repeated state reads ([a6927ad](https://github.com/j2h4u/omi-collector/commit/a6927adece1b952d1dd5a616970e2b2620ff8577))
+
 ## [1.1.31](https://github.com/j2h4u/omi-collector/compare/v1.1.30...v1.1.31) (2026-12-05)
 
 

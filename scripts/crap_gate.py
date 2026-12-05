@@ -135,7 +135,6 @@ def _function_metrics_from_file(
     source_root: Path,
 ) -> list[FunctionMetric]:
     relative_path = file_path.name if file_path == source_root else file_path.relative_to(source_root).as_posix()
-    source_text = file_path.read_text(encoding="utf-8")
     file_object = _expect_dict(file_data, f"coverage data for {relative_path} is invalid")
     functions = _expect_dict(file_object.get("functions"), f"coverage data for {relative_path} has no functions object")
     entries: dict[tuple[str, int], object] = {}
@@ -154,7 +153,7 @@ def _function_metrics_from_file(
         if line <= 0 or identity in entries:
             raise ValueError(f"coverage data for {relative_path}::{name} has invalid or duplicate identity")
         entries[identity] = entry
-    blocks = _function_blocks(ast.parse(source_text))
+    blocks = _function_blocks(ast.parse(file_path.read_text(encoding="utf-8")))
     expected = {(name, node.lineno) for name, node, _ in blocks}
     missing = expected - entries.keys()
     if missing:

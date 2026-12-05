@@ -21,7 +21,8 @@ from omi_collector.capture.adapters.ready_bundles import (
 )
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
 from omi_collector.capture.domain.clock_state import ClockState
-from omi_collector.config import ReadyConfig
+from omi_collector.config import CollectorConfig, ReadyConfig
+from staging_test_factory import StagingStore
 from test_public_audio_v2_integration import _source
 
 
@@ -212,6 +213,43 @@ def test_precohort_conflict_beyond_ready_gap_blocks_source_without_accepting_coh
             connection.execute("SELECT count(*) FROM capture_record WHERE source_id=?", (conflict_id,)).fetchone()[0]
             == 2
         )
+
+
+def test_unique_prefix_before_frontier_does_not_block_later_source_after_restart(tmp_path: Path) -> None:
+    config = CollectorConfig(ready=ReadyConfig(target_audio_seconds=0.02))
+    base = StagingStore(tmp_path / "spool", tmp_path / "capture", config=config)
+    ready = _ready_root(tmp_path)
+    store = StagingStore.from_paths(base.paths, state_db=base.state_db, publication_root=ready, config=config)
+    original_id, conflict_id, later_id, replay_id = (letter * 32 for letter in "abcd")
+    with InternalAudioStore(store.state_db) as audio:
+        _source(audio, original_id, 10, (_record(100),))
+    store.append_ready_closure(11, "drained")
+    assert store.recover_and_publish().state == "published"
+    old_files = {path.name: path.read_bytes() for path in next(ready.iterdir()).iterdir()}
+
+    with InternalAudioStore(store.state_db) as audio:
+        _source(audio, conflict_id, 9, (_record(99), _record(100), _record(101)))
+        _source(audio, later_id, 12, (_record(102),))
+        _source(audio, replay_id, 10, (_record(100),))
+    store.append_ready_closure(13, "drained")
+    outcome = store.recover_and_publish()
+    assert outcome.state == "published"
+    assert (outcome.published[0].next_sequence, outcome.published[0].record_count) == (13, 1)
+    assert _source_state(store.state_db, conflict_id) == ("blocked", "quarantine", "ready_overlap_conflict", 3, None)
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        assert connection.execute(
+            "SELECT retention_deadline FROM capture_source WHERE source_id=?", (conflict_id,)
+        ).fetchone()[0] is None
+        assert connection.execute(
+            "SELECT count(*) FROM capture_record WHERE source_id=?", (conflict_id,)
+        ).fetchone()[0] == 3
+        assert connection.execute("SELECT count(*) FROM publication_cohort").fetchone()[0] == 0
+
+    restarted = StagingStore.from_paths(base.paths, state_db=base.state_db, publication_root=ready, config=config)
+    assert restarted.recover_and_publish().state == "waiting"
+    assert len(tuple(ready.iterdir())) == 2
+    assert any({path.name: path.read_bytes() for path in bundle.iterdir()} == old_files for bundle in ready.iterdir())
+    assert _source_state(store.state_db, replay_id)[0] == "retiring"
 
 
 def test_accepted_cohort_with_impossible_complete_cursor_fails_stopped(

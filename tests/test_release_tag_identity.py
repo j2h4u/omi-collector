@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -161,3 +162,29 @@ def test_tag_changes_cannot_change_selected_commit(
     else:
         assert result.returncode == 0, result.stderr
         assert receipt.read_text(encoding="utf-8").strip() == selected
+
+
+@pytest.mark.parametrize(
+    ("merged", "head", "base", "merge_sha", "success"),
+    [
+        (True, "expected", "main", "merge", True),
+        (False, "expected", "main", "", False),
+        (True, "changed", "main", "merge", False),
+        (True, "expected", "other", "merge", False),
+        (True, "expected", "main", "", False),
+    ],
+)
+def test_release_merge_confirmation(merged: bool, head: str, base: str, merge_sha: str, success: bool) -> None:
+    confirmation = (
+        (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml")
+        .read_text()
+        .split('          merged_pr="$(gh api', 1)[1]
+        .split("          main_sha=", 1)[0]
+    )
+    response = json.dumps(
+        {"merged": merged, "head": {"sha": head}, "base": {"ref": base}, "merge_commit_sha": merge_sha}
+    )
+    script = "set -euo pipefail\nREPOSITORY=repo pr_number=1 head_sha=expected\ngh() { printf '%s' \"$1\"; }\n"
+    script += 'merged_pr="$(gh ' + repr(response) + ')"\n' + confirmation.split("\n", 1)[1]
+    result = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
+    assert (result.returncode == 0) is success

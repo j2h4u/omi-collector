@@ -141,7 +141,7 @@ jobs:
               ;;
           esac
 
-      - name: Attest release PR checks and enable release auto-merge
+      - name: Attest release PR checks and merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -291,28 +291,18 @@ jobs:
             publish_status "${context}" success "release PR check attestation succeeded"
           done
 
-          gh pr merge "${pr_number}" --auto --squash \
+          gh pr merge "${pr_number}" --squash \
             --repo "${REPOSITORY}" \
             --match-head-commit "${head_sha}"
 
-          deadline="$(( $(date +%s) + 1800 ))"
-          while :; do
-            pr_state="$(gh api "repos/${REPOSITORY}/pulls/${pr_number}" --jq '.state')"
-            if [ "${pr_state}" = "closed" ]; then
-              read -r merged merge_sha < <(gh api "repos/${REPOSITORY}/pulls/${pr_number}" \
-                --jq '[.merged, (.merge_commit_sha // "")] | @tsv')
-              if [ "${merged}" != "true" ] || [ -z "${merge_sha}" ]; then
-                echo "::error::release PR #${pr_number} closed without a merge"
-                exit 1
-              fi
-              break
-            fi
-            if [ "$(date +%s)" -ge "${deadline}" ]; then
-              echo "::error::timed out waiting for release PR #${pr_number} to merge"
-              exit 1
-            fi
-            sleep 20
-          done
+          merged_pr="$(gh api "repos/${REPOSITORY}/pulls/${pr_number}")"
+          merge_sha="$(jq -r '.merge_commit_sha // empty' <<< "${merged_pr}")"
+          if ! jq -e --arg head_sha "${head_sha}" \
+            '.merged == true and .head.sha == $head_sha and .base.ref == "main"' <<< "${merged_pr}" >/dev/null \
+            || [ -z "${merge_sha}" ]; then
+            echo "::error::release PR #${pr_number} did not merge the expected head into main"
+            exit 1
+          fi
 
           main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
           if [ "${main_sha}" != "${merge_sha}" ]; then

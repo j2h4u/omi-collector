@@ -403,7 +403,7 @@ def test_release_pr_contract_requires_the_real_release_please_identity() -> None
 
 
 def test_release_merge_is_bound_to_repository_and_observed_head() -> None:
-    assert 'gh pr merge "${pr_number}" --auto --squash \\' in _RELEASE_WORKFLOW
+    assert 'gh pr merge "${pr_number}" --squash \\' in _RELEASE_WORKFLOW
     assert '--repo "${REPOSITORY}"' in _RELEASE_WORKFLOW
     assert '--match-head-commit "${head_sha}"' in _RELEASE_WORKFLOW
 
@@ -425,8 +425,8 @@ def test_release_attestation_requires_exact_release_pr_workflow_runs() -> None:
     assert 'wait_for_workflow dependency-review.yml "Dependency review"' in _RELEASE_WORKFLOW
 
 
-def test_release_attestation_fails_before_auto_merge_and_only_then_succeeds() -> None:
-    merge_at = _RELEASE_WORKFLOW.index('gh pr merge "${pr_number}" --auto --squash')
+def test_release_attestation_fails_before_merge_and_only_then_succeeds() -> None:
+    merge_at = _RELEASE_WORKFLOW.index('gh pr merge "${pr_number}" --squash')
     squash_check_at = _RELEASE_WORKFLOW.index('if ! squash_settings="$(gh api "repos/${REPOSITORY}"')
     assert "squash_merge_commit_title" in _RELEASE_WORKFLOW
     assert "squash_merge_commit_message" in _RELEASE_WORKFLOW
@@ -474,7 +474,8 @@ def test_attested_ci_dispatch_replays_the_release_pr_contract_on_exact_head() ->
 
 
 def test_token_merge_dispatches_checks_and_release_for_exact_main_commit() -> None:
-    assert '(.merge_commit_sha // "")' in _RELEASE_WORKFLOW
+    assert ".merge_commit_sha // empty" in _RELEASE_WORKFLOW
+    assert '.merged == true and .head.sha == $head_sha and .base.ref == "main"' in _RELEASE_WORKFLOW
     assert 'main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq \'.object.sha\')"' in _RELEASE_WORKFLOW
     assert "actions/workflows/ci.yml/dispatches" in _RELEASE_WORKFLOW
     assert "actions/workflows/release.yml/dispatches" in _RELEASE_WORKFLOW
@@ -485,7 +486,7 @@ def test_token_merge_dispatches_checks_and_release_for_exact_main_commit() -> No
     assert "main advanced from merge commit" in _RELEASE_WORKFLOW
 
 
-def test_release_job_timeout_exceeds_its_merge_poll_window() -> None:
+def test_release_job_timeout_exceeds_its_attestation_poll_window() -> None:
     release_job = re.search(r"(?ms)^  release-please:\n(?P<body>.*)\Z", _RELEASE_WORKFLOW)
 
     assert release_job is not None

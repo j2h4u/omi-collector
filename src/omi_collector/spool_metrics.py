@@ -104,9 +104,15 @@ def collect_spool_metrics(
         observations = read_firmware_observations(state_db) if state_db is not None else ()
     except (FirmwareObservationError, StateDBError) as error:
         raise SpoolMetricsError(f"firmware observations are invalid: {error}") from error
-    measurements = _current_measurements(publication_root, ledger_entries)
-    current = _aggregate_window(measurements)
+    current = _aggregate_window(_current_measurements(publication_root, ledger_entries))
     return SpoolMetrics(current, FirmwareLifetimeMetrics(*_firmware_metrics(observations)))
+
+
+def collect_spool_window_metrics(publication_root: Path, *, state_db: StateDB | None = None) -> SpoolWindowMetrics:
+    """Report the validated current publication window without lifetime counters."""
+    _require_directory(publication_root, "publication root")
+    ledger_entries = _ready_ledger_entries(state_db) if state_db is not None else None
+    return _aggregate_window(_current_measurements(publication_root, ledger_entries))
 
 
 def _ready_ledger_entries(state_db: StateDB) -> dict[str, object]:

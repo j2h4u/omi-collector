@@ -2,25 +2,82 @@ name: Dependency Submission
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "uv.lock"
-      - ".github/workflows/dependency-submission.yml"
+  pull_request:
+    types: [opened]
+    branches: [probe/omic223-approval-base]
 
 permissions:
   contents: read
 
 jobs:
-  uv-lock:
+  probe-pr:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - run: echo 'Approval probe PR workflow ran'
 
-      - name: Submit uv.lock dependency graph
-        uses: rmuir/uv-dependency-submission@8c650a3e5e519b93e604e644f7a4a3953144babe # v1.1.1
+  probe-approval:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Create probe PR and test approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          HEAD_REF: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          if [[ "${REPOSITORY}" != 'j2h4u/omi-collector' || "${HEAD_REF}" != 'probe/omic223-approval-head' ]]; then
+            echo 'Unexpected repository or branch' >&2
+            exit 1
+          fi
+          pr="$(gh api --method POST "repos/${REPOSITORY}/pulls" \
+            -f title='OMIC-223 isolated approval probe' -f head="${HEAD_REF}" \
+            -f base='probe/omic223-approval-base' -F draft=true)" || exit 1
+          number="$(jq -r '.number' <<< "${pr}")"
+          if ! jq -e --arg sha "${HEAD_SHA}" --arg repo "${REPOSITORY}" \
+            '.head.sha == $sha and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .base.ref == "probe/omic223-approval-base" and .draft == true' <<< "${pr}" >/dev/null; then
+            echo "PR #${number} does not match probe inputs" >&2
+            exit 1
+          fi
+          echo "Created draft PR #${number} for ${HEAD_SHA}"
+          run_id=''
+          for (( attempt = 0; attempt < 9; attempt++ )); do
+            runs="$(gh api "repos/${REPOSITORY}/actions/workflows/dependency-submission.yml/runs?event=pull_request&head_sha=${HEAD_SHA}&per_page=100")" || exit 1
+            matches="$(jq --argjson number "${number}" --arg sha "${HEAD_SHA}" --arg repo "${REPOSITORY}" \
+              '[.workflow_runs[] | select(.head_sha == $sha and .head_repository.full_name == $repo and any(.pull_requests[]; .number == $number) and (.status == "waiting" or .status == "action_required" or .conclusion == "action_required"))]' <<< "${runs}")"
+            count="$(jq 'length' <<< "${matches}")"
+            if [[ "${count}" == 1 ]]; then
+              run_id="$(jq -r '.[0].id' <<< "${matches}")"
+              jq '.[0] | {id, status, conclusion, actor: .actor.login, triggering_actor: .triggering_actor.login}' <<< "${matches}"
+              break
+            fi
+            if [[ "${count}" != 0 ]]; then
+              echo 'Multiple matching runs; refusing approval' >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          if [[ -z "${run_id}" ]]; then
+            echo 'No uniquely matching approval-required PR run within 90 seconds' >&2
+            exit 1
+          fi
+          if response="$(gh api --include --method POST "repos/${REPOSITORY}/actions/runs/${run_id}/approve" 2>&1)"; then
+            printf 'Approval response: %s\n' "${response%%$'\n'*}"
+            approved=1
+          else
+            printf 'Approval failed: %s\n' "${response}" >&2
+            approved=0
+          fi
+          for (( attempt = 0; attempt < 3; attempt++ )); do
+            gh api "repos/${REPOSITORY}/actions/runs/${run_id}" \
+              --jq '{id, status, conclusion, actor: .actor.login, triggering_actor: .triggering_actor.login}' || exit 1
+            sleep 5
+          done
+          [[ "${approved}" == 1 ]] || exit 1

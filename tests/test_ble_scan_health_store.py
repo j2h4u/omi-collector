@@ -13,6 +13,7 @@ from omi_collector.capture.adapters.ble_scan_diagnostics import ScanDiagnostics 
 from omi_collector.capture.adapters.ble_scan_health_store import BleScanIncidentStore
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError, StateKind
 from omi_collector.capture.application.ble_scan_health import ScanIncidentContext
+from omi_collector.json_type_guards import is_dict
 from omi_collector.operator_status import _ble_scan_incident_summary
 
 
@@ -251,13 +252,14 @@ def test_probe_snapshot_records_boundary_deltas_only_when_available(
         return await facade.snapshot(1)
 
     hci = asyncio.run(run())["hci"]
-    assert hci["probe"] == {  # type: ignore[index]
+    assert is_dict(hci)
+    assert hci["probe"] == {
         "started_monotonic": 4.0,
         "ended_monotonic": 7.0,
         "counts_delta": {"legacy_advertising": 3} if available else None,
     }
     if not available:
-        assert hci["radio_evidence_available"] is False  # type: ignore[index]
+        assert hci["radio_evidence_available"] is False
 
 
 def test_facade_close_wakes_probe_and_cancel_releases_probe_ownership(monkeypatch: pytest.MonkeyPatch) -> None:

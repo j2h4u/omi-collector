@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import math
 import os
 import socket
 import sqlite3
@@ -24,7 +26,7 @@ from omi_collector.storage_layout import DEFAULT_CONFIG_PATH
 
 if TYPE_CHECKING:
     from omi_collector.capture.adapters.collector_state_db import StateDB
-    from omi_collector.capture.adapters.operational_status import OperationalStatusStore
+    from omi_collector.capture.adapters.operational_status import OperationalIdentity, OperationalStatusStore
     from omi_collector.capture.adapters.staging_store import StagingStore
     from omi_collector.capture.application.stop_intent import StopIntent
     from omi_collector.capture.cli import DownloadProgress
@@ -81,7 +83,7 @@ def _systemd_service_status(unit: str = "omi-collector.service") -> dict[str, ob
         "systemctl",
         "show",
         unit,
-        "--property=ActiveState,SubState,MainPID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,InvocationID",
+        "--property=ActiveState,SubState,MainPID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,InvocationID,StatusText",
     ]
     try:
         completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=3)
@@ -90,7 +92,7 @@ def _systemd_service_status(unit: str = "omi-collector.service") -> dict[str, ob
     if completed.returncode != 0:
         return {"available": False, "error": completed.stderr.strip() or "systemctl failed", "unit": unit}
     values = dict(line.split("=", 1) for line in completed.stdout.splitlines() if "=" in line)
-    return {
+    status: dict[str, object] = {
         "active_enter_timestamp": values.get("ActiveEnterTimestamp") or None,
         "active_state": values.get("ActiveState") or None,
         "available": True,
@@ -101,6 +103,9 @@ def _systemd_service_status(unit: str = "omi-collector.service") -> dict[str, ob
         "sub_state": values.get("SubState") or None,
         "unit": unit,
     }
+    if values.get("StatusText"):
+        status["status_text"] = values["StatusText"]
+    return status
 
 
 def _decimal(value: str | None) -> int | None:
@@ -112,12 +117,19 @@ def _decimal(value: str | None) -> int | None:
 
 def _notify_systemd_ready() -> None:
     """Mark the main process ready when systemd supplied a notification socket."""
+    _notify_systemd(b"READY=1")
+
+
+def _notify_systemd(message: bytes, *, nonblocking: bool = False) -> None:
     notify_socket = os.environ.get("NOTIFY_SOCKET")
     if not notify_socket:
         return
     address = "\0" + notify_socket[1:] if notify_socket.startswith("@") else notify_socket
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as connection:
-        connection.sendto(b"READY=1", address)
+        if nonblocking:
+            connection.sendto(message, socket.MSG_DONTWAIT, address)
+        else:
+            connection.sendto(message, address)
 
 
 def _capture_cli() -> _CaptureCli:
@@ -237,6 +249,97 @@ class _SyncContext:
     stop_intent: StopIntent | None = None
 
 
+def _config_fingerprint(loaded: OperatorConfig) -> str:
+    return hashlib.sha256(repr(loaded).encode()).hexdigest()
+
+
+def _notify_progress(fingerprint: str, identity: OperationalIdentity, progress: DownloadProgress) -> None:
+    payload: dict[str, object] = {}
+    if progress.state == "progress":
+        payload = {
+            "boot": identity.boot_id,
+            "config": fingerprint,
+            "invocation": identity.invocation_id,
+            "monotonic": time.monotonic(),
+            "progress": progress.as_dict(),
+        }
+    with suppress(OSError, ValueError):
+        _notify_systemd(
+            ("STATUS=" + json.dumps(payload, separators=(",", ":"), allow_nan=False)).encode(), nonblocking=True
+        )
+
+
+_PROGRESS_MAX_AGE_SECONDS = 30
+
+
+def _valid_received_progress(progress: dict[str, object]) -> bool:
+    for key in (
+        "payload_bytes",
+        "records_completed",
+        "records_total",
+        "remaining_bytes",
+        "remaining_packets",
+        "total_bytes",
+    ):
+        value = progress.get(key)
+        if type(value) is not int or not 0 <= value <= 2**63 - 1:
+            return False
+    for key in ("bytes_per_second", "records_per_second", "eta_seconds"):
+        value = progress.get(key)
+        if value is not None and (
+            type(value) not in (int, float)
+            or not math.isfinite(cast(float, value))
+            or not 0 <= cast(float, value) <= 2**63 - 1
+        ):
+            return False
+    return cast(int, progress["records_completed"]) <= cast(int, progress["records_total"]) and cast(
+        int, progress["payload_bytes"]
+    ) <= cast(int, progress["total_bytes"])
+
+
+def _busy_progress(
+    loaded: OperatorConfig, service: dict[str, object], boot_id: str
+) -> tuple[dict[str, object], int] | None:
+    from omi_collector.operator_status import _active_transfer
+
+    pid = service.get("main_pid")
+    if (
+        service.get("available") is not True
+        or service.get("active_state") != "active"
+        or service.get("sub_state") != "running"
+        or type(pid) is not int
+        or pid <= 0
+    ):
+        return None
+    if boot_id == "unknown":
+        return None
+    try:
+        payload = cast(dict[str, object], json.loads(cast(str, service.get("status_text"))))
+        progress = cast(dict[str, object], payload["progress"])
+        observed = payload["monotonic"]
+        if type(observed) not in (int, float):
+            raise ValueError("invalid progress timestamp")
+        age = time.monotonic() - cast(float, observed)
+        if (
+            not isinstance(progress, dict)
+            or payload["boot"] != boot_id
+            or payload["config"] != _config_fingerprint(loaded)
+            or not service.get("invocation_id")
+            or payload["invocation"] != service["invocation_id"]
+        ):
+            return None
+        if (
+            not math.isfinite(age)
+            or not 0 <= age <= _PROGRESS_MAX_AGE_SECONDS
+            or progress.get("status") != "progress"
+            or not _valid_received_progress(progress)
+        ):
+            return None
+        return _active_transfer(progress), math.floor(age)
+    except TypeError, ValueError, KeyError, OverflowError:
+        return None
+
+
 class SyncProgressReporter:
     """Classify sync callbacks before they reach the system journal.
 
@@ -271,6 +374,7 @@ class SyncProgressReporter:
         operational_status: OperationalStatusStore | None = None,
         staging: StagingStore | None = None,
     ) -> None:
+        self._service_fingerprint: str | None = None
         self.level = level
         self._emit: Callable[[str], object] = emit or (lambda line: typer.echo(line, err=True))
         self._debug_logger = debug_logger
@@ -285,6 +389,8 @@ class SyncProgressReporter:
         from omi_collector.capture.adapters.debug_logging import debug_event
 
         """Persist every aggregate callback before journal visibility filtering."""
+        if self._service_fingerprint is not None and self._operational_status is not None:
+            _notify_progress(self._service_fingerprint, self._operational_status.identity, progress)
         runtime_progress = progress.as_dict()
         if self._operational_status is not None:
             runtime_progress["invocation_id"] = self._operational_status.identity.invocation_id
@@ -663,6 +769,8 @@ def _service_locked(loaded: OperatorConfig, state_db: StateDB, *, stop_intent: S
             context=_SyncContext(operational_status, stop_intent),
         )
     finally:
+        with suppress(OSError):
+            _notify_systemd(b"STATUS={}", nonblocking=True)
         operational_status.close()
 
 
@@ -857,6 +965,8 @@ def _sync(
                 operational_status=operational_status,
                 staging=staging,
             )
+            if operational_status is not None:
+                report_progress._service_fingerprint = _config_fingerprint(loaded)
             capture_cli = _capture_cli()
             presence = capture_cli.make_presence_scheduler(
                 loaded.pendant.address,
@@ -1024,8 +1134,9 @@ def device_status(
     )
     from omi_collector.operator_status import OperatorStatusError, collect_operator_status
 
+    loaded = _load_config(config_path)
+    result: dict[str, object]
     try:
-        loaded = _load_config(config_path)
         service_status = _systemd_service_status()
         raw_invocation_id = (
             service_status.get("invocation_id")
@@ -1041,9 +1152,26 @@ def device_status(
     except FatalInternalAudioStorageError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=78) from error
-    except (OperatorStatusError, TransientInternalAudioStorageError) as error:
+    except TransientInternalAudioStorageError as error:
+        service_status = _systemd_service_status()
+        progress = (
+            _busy_progress(loaded, service_status, system_host_boot_id())
+            if error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            else None
+        )
+        if progress is None:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(code=1) from error
+        result = {
+            "status": "partial",
+            "runtime": {"state": "transferring", "transfer": progress[0], "updated_age_seconds": progress[1]},
+            "transfer_basis": "received_not_durable",
+            "database_sections": "unavailable",
+        }
+    except OperatorStatusError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
+    service_status.pop("status_text", None)
     result["service"] = service_status
     if service_status.get("available") is True and service_status.get("active_state") != "active":
         result["status"] = "attention"

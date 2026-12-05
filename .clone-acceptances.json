@@ -1268,12 +1268,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "f8768e074bde0d36f3feb41a91a166ec3d7b96522c5f18d2458f353aee20fc7c",
-      "count": 1,
-      "reason": "CLI staging composition, guarded state access and status reporting translate different exception sets into the established fatal78/transient1 exit contract at separate entry points. Small explicit handlers preserve error context and lazy imports; no configurable error wrapper is warranted. Reviewed pair: src/omi_collector/cli.py:1016-1021 ~ src/omi_collector/cli.py:169-174."
-    },
-    {
-      "detector": "jscpd",
       "identity": "f9b6e31d7de52bfd527228a8082c78ec8e113662cbf863ad5a2b32964205df59",
       "count": 1,
       "reason": "Terminal prefix, interruption, conflict and integrity hold are separate audio domain events."

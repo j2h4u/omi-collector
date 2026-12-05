@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from omi_collector.capture.adapters.ble_scan_health_store import read_ble_scan_incident
+from omi_collector.capture.adapters.ble_scan_health_store import project_ble_scan_incident
 from omi_collector.capture.adapters.collector_state_db import (
     StateDB,
     StateDBError,
@@ -44,7 +44,7 @@ from omi_collector.capture.domain.ring_protocol import RECORD_SIZE
 from omi_collector.config import DEFAULT_CONFIG
 from omi_collector.json_type_guards import is_dict as _is_dict
 from omi_collector.json_type_guards import is_list as _is_list
-from omi_collector.spool_metrics import collect_spool_metrics
+from omi_collector.spool_metrics import collect_spool_window_metrics
 from omi_collector.storage_layout import StorageLayout
 
 _OPERATIONAL_ATTENTION = {
@@ -224,7 +224,7 @@ def collect_operator_status(
     try:
         db = open_status_state(layout)
         observations = read_firmware_observations(db)
-        spool = collect_spool_metrics(
+        spool = collect_spool_window_metrics(
             layout.publication.root,
             state_db=db,
         )
@@ -268,7 +268,7 @@ def collect_operator_status(
         "audio_integrity": audio_integrity,
         "device": device,
         "generated_at": generated.isoformat(timespec="milliseconds"),
-        "publication": spool.current_window.as_dict(),
+        "publication": spool.as_dict(),
         "quality_window": quality.as_dict(),
         "custody_holds": custody_holds,
         "ble_scan_incident": ble_scan_incident,
@@ -664,7 +664,7 @@ def _ble_scan_incident_summary(db: StateDB) -> dict[str, object]:
     if not _is_list(entries):
         raise OperatorStatusError("BLE scan incident history is invalid")
     latest = entries[-1] if entries and _is_dict(entries[-1]) else {}
-    public_incident = read_ble_scan_incident(db)
+    public_incident = project_ble_scan_incident(incident, history)
     if incident is None:
         return {
             "active": False,

@@ -56,7 +56,7 @@ from omi_collector.capture.domain.operational_status_machine import OperationalD
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, RingInfo
 from omi_collector.config import QualityMetricsConfig, ReadyConfig
 from omi_collector.operator_status import OperatorStatusError, collect_operator_status
-from omi_collector.spool_metrics import FirmwareLifetimeMetrics, SpoolMetrics, SpoolWindowMetrics
+from omi_collector.spool_metrics import SpoolWindowMetrics
 from omi_collector.state_migration import StateMigrationError, open_runtime_state, open_status_state
 from omi_collector.storage_layout import StorageLayout, load_operator_config
 
@@ -259,11 +259,8 @@ def _layout(tmp_path: Path) -> StorageLayout:
     return load_operator_config(path).storage
 
 
-def _spool() -> SpoolMetrics:
-    return SpoolMetrics(
-        SpoolWindowMetrics(2, 30, 13_320, 0, 0, 0.0),
-        FirmwareLifetimeMetrics(1, 0, 0, 0, 0, 1),
-    )
+def _spool() -> SpoolWindowMetrics:
+    return SpoolWindowMetrics(2, 30, 13_320, 0, 0, 0.0)
 
 
 def _state_db(layout: StorageLayout) -> StateDB:
@@ -287,12 +284,12 @@ def test_status_dates_progress_written_during_report(monkeypatch: pytest.MonkeyP
             assert tz == UTC
             return cls.fromtimestamp(next(readings).timestamp(), tz)
 
-    def spool_during_progress(*_args: object, **_kwargs: object) -> SpoolMetrics:
+    def spool_during_progress(*_args: object, **_kwargs: object) -> SpoolWindowMetrics:
         write_runtime_status_event(database, "sync_progress", {"progress": {"status": "away"}}, progress.isoformat())
         return _spool()
 
     monkeypatch.setattr(status_module, "datetime", ReportClock)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", spool_during_progress)
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", spool_during_progress)
     result = collect_operator_status(layout, hours=24)
     runtime = cast(dict[str, object], result["runtime"])
     assert datetime.fromisoformat(cast(str, result["generated_at"])) == finished
@@ -319,6 +316,33 @@ def test_status_skips_writer_admission_but_rejects_unsafe_database(
     path.symlink_to(target)
     with pytest.raises(StateMigrationError, match="regular file"):
         open_status_state(layout)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_status_reads_firmware_and_incident_documents_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    layout = _layout(tmp_path)
+    layout.publication.root.mkdir()
+    db = _state_db(layout)
+    if active:
+        db.put(StateKind.BLE_SCAN_INCIDENT, "open", {"incident_id": "test", "context": {"reason": "scan_silence"}})
+    else:
+        db.put(StateKind.BLE_SCAN_INCIDENT, "history", {"entries": [{"incident_id": "test"}]})
+    reads: list[tuple[StateKind, str]] = []
+    original = StateDB.get
+
+    def record_read(self: StateDB, kind: StateKind, item_id: str) -> dict[str, object] | None:
+        reads.append((kind, item_id))
+        return original(self, kind, item_id)
+
+    monkeypatch.setattr(StateDB, "get", record_read)
+    status = collect_operator_status(layout, hours=24)
+
+    assert cast(dict[str, object], status["ble_scan_incident"])["incident_id"] == "test"
+    assert reads.count((StateKind.FIRMWARE, "latest")) == 1
+    assert reads.count((StateKind.BLE_SCAN_INCIDENT, "open")) == 1
+    assert reads.count((StateKind.BLE_SCAN_INCIDENT, "history")) == 1
 
 
 def test_status_bounds_sqlite_busy_wait_during_open_and_reads(tmp_path: Path) -> None:
@@ -533,7 +557,7 @@ def test_operator_status_separates_confirmed_bad_observations_from_unresolved_by
             (incomplete_id, 99, 1, 0, "interrupted_provisional", b"x" * 100),
         )
 
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
     sql: list[str] = []
     original_open = StateDB.open_connection
@@ -637,7 +661,7 @@ def test_operator_status_reports_quarantine_source_without_observation(
     with InternalAudioStore(db, chunk_limit=8) as store:
         assert store.quarantine_unconfirmed(source_id) == 0
 
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
     status = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -698,7 +722,7 @@ def test_operator_status_joins_retry_observations_to_their_original_incident(
             store.commit_checked_drain(source_id, 0, (malformed,), DrainCheckpoint(1))
             assert not store.finish_read(source_id, 102, AUDIO_RECORD_SIZE)
 
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
     status = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -860,7 +884,7 @@ def test_durable_loss_remains_visible_without_degrading_clear_status(
             OperationalDimension.CLOCK: OperationalSignal.CLEAR,
         },
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
     _put_quality_events(
         layout,
@@ -886,7 +910,7 @@ def test_status_counts_persistent_custody_holds_without_changing_health(
 ) -> None:
     layout = _layout(tmp_path)
     db = _state_db(layout)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     now = datetime(2026, 9, 8, 10, tzinfo=UTC)
     assert collect_operator_status(layout, hours=24, now=now)["custody_holds"] == 0
 
@@ -943,7 +967,7 @@ def test_confirmed_loss_with_blocked_publication_remains_attention(
     ledger.initialize(allow_create=True)
     ledger.record("0123456789abcdef0123456789abcdef", 100, 110, "2026-09-08T09:30:00+00:00")
     identity = _operational_status(layout, {OperationalDimension.PUBLICATION: OperationalSignal.BLOCK})
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
     _put_quality_events(
         layout,
@@ -970,7 +994,7 @@ def test_status_fails_closed_when_initialized_loss_ledger_is_missing(
     layout = _layout(tmp_path)
     _operational_status(layout, {})
     _state_db(layout).delete(StateKind.CONFIRMED_LOSS, "ledger")
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
     monkeypatch.setattr(status_module, "read_firmware_observations", lambda *_args, **_kwargs: ())
 
     with pytest.raises(OperatorStatusError, match="missing"):
@@ -1045,7 +1069,7 @@ def test_status_summarizes_backlog_transfer_quality_and_loss(monkeypatch: pytest
         _clock_correction("2026-09-08T09:20:00+00:00"),
     )
     _put_quality_events(layout, events)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1081,7 +1105,7 @@ def test_status_summarizes_backlog_transfer_quality_and_loss(monkeypatch: pytest
         "updated_at": None,
     }
     assert result["schema_version"] == 4
-    assert result["publication"] == _spool().current_window.as_dict()
+    assert result["publication"] == _spool().as_dict()
     assert result["quality_window"] == {
         "advertisements": 1,
         "completed_transfers": 1,
@@ -1134,7 +1158,7 @@ def test_status_marks_persistent_runtime_failures_for_attention(
             OperationalDimension.CLOCK: OperationalSignal.BLOCK,
         },
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC), identity=identity)
 
@@ -1172,7 +1196,7 @@ def test_status_omits_legacy_lock_context_from_session_error(monkeypatch: pytest
         "timestamp": "2026-09-08T09:00:00+00:00",
     }
     _put_runtime_events(layout, [row])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1193,7 +1217,7 @@ def test_status_clears_ready_publication_block_after_successful_noop_recovery(
         {"event": "ready_publication_recovered", "fields": {}, "timestamp": "2026-09-08T09:01:00+00:00"},
     )
     _put_runtime_events(layout, rows)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1212,7 +1236,7 @@ def test_status_treats_expected_pendant_absence_as_unknown_without_completed_cle
         "timestamp": "2026-09-08T09:00:00+00:00",
     }
     _put_runtime_events(layout, [row])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1239,8 +1263,8 @@ def test_status_is_ok_only_after_a_completed_transfer_and_all_current_dimensions
             )
         ],
     )
-    spool = SpoolMetrics(SpoolWindowMetrics(2, 30, 13_320, 10, 4_440, 0.25), _spool().firmware_lifetime)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: spool)
+    spool = SpoolWindowMetrics(2, 30, 13_320, 10, 4_440, 0.25)
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: spool)
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC), identity=identity)
 
@@ -1265,7 +1289,7 @@ def test_debug_log_history_cannot_override_current_snapshot_state(
         "timestamp": "2026-09-08T09:00:00+00:00",
     }
     _put_runtime_events(layout, [row])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC), identity=identity)
 
@@ -1277,7 +1301,7 @@ def test_debug_log_history_cannot_override_current_snapshot_state(
 def test_status_rejects_malformed_quality_evidence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     layout = _layout(tmp_path)
     _put_raw_quality_event(layout, {"event": "malformed", "occurred_at": "2026-09-08T09:00:00+00:00"})
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     with pytest.raises(OperatorStatusError, match="quality event history is invalid"):
         collect_operator_status(layout, hours=24)
@@ -1290,7 +1314,7 @@ def test_status_accepts_quality_record_without_deployment_revision(
     event = _advertisement("2026-09-08T09:00:00+00:00")
     event["source_revision"] = None
     _put_quality_events(layout, [event])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1306,7 +1330,7 @@ def test_status_uses_current_runtime_projection(monkeypatch: pytest.MonkeyPatch,
         "timestamp": "2026-09-08T09:00:00+00:00",
     }
     _put_runtime_events(layout, [row])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1359,7 +1383,7 @@ def test_status_reports_latest_battery_and_active_transfer(monkeypatch: pytest.M
         },
     )
     _put_runtime_events(layout, rows)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(
         layout,
@@ -1414,7 +1438,7 @@ def test_status_only_reports_progress_for_current_invocation(
             },
         ],
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(
         layout,
@@ -1446,7 +1470,7 @@ def test_status_rejects_invalid_runtime_rssi_type(monkeypatch: pytest.MonkeyPatc
             "updated_at": None,
         },
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     with pytest.raises(OperatorStatusError, match="invalid connection RSSI"):
         collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
@@ -1473,7 +1497,7 @@ def test_status_rejects_invalid_optional_quality_fields(
     )
     event[field] = value
     _put_raw_quality_event(layout, event)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     with pytest.raises(OperatorStatusError, match=message):
         collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
@@ -1520,7 +1544,7 @@ def test_status_reports_quality_from_state_db_writer_and_rejects_oversized_event
 
     with pytest.raises(QualityMetricsError, match="exceeds configured limit"):
         writer.record_transfer_session(replace(metric, session_id=metric.session_id + "s"))
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1548,7 +1572,7 @@ def test_status_rejects_non_mapping_sync_progress_as_handled_status_error(
             "updated_at": "2026-09-08T09:00:00+00:00",
         },
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     with pytest.raises(OperatorStatusError, match="invalid progress"):
         collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
@@ -1576,7 +1600,7 @@ def test_status_marks_latest_fatal_transfer_as_attention_and_excludes_future_row
         ),
     )
     _put_quality_events(layout, events)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1601,7 +1625,7 @@ def test_status_accepts_one_hour_window(monkeypatch: pytest.MonkeyPatch, tmp_pat
     layout = _layout(tmp_path)
     event = _advertisement("2026-09-08T09:00:00+00:00")
     _put_quality_events(layout, [event])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=1, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1640,7 +1664,7 @@ def test_status_uses_event_timestamps_when_runtime_journal_is_out_of_order(
         },
     )
     _put_runtime_events(layout, rows)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1668,7 +1692,7 @@ def test_status_summarizes_latest_quality_events_in_file_order_independently(
         _clock_correction("2026-09-08T08:59:00+00:00"),
     )
     _put_quality_events(layout, events)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1729,7 +1753,7 @@ def test_status_merges_equal_timestamp_runtime_events_into_one_current_projectio
         {"event": "sync_progress", "fields": {"progress": {"status": "drained"}}, "timestamp": timestamp},
     )
     _put_runtime_events(layout, rows)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1788,7 +1812,7 @@ def test_status_keeps_first_quality_observation_at_equal_timestamps(
         ClockCorrectionMetric(timestamp, "later-clock", 2.5, 1, 4, 4, "1.2.3", None, "1.0.0").as_dict(),
     )
     _put_quality_events(layout, events)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1816,7 +1840,7 @@ def test_status_reads_one_current_runtime_projection_from_state_db(
             }
         ],
     )
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1836,7 +1860,7 @@ def test_status_includes_both_quality_window_edges_and_equal_clock_sequences(
     correction["boundary_sequence_min"] = 4
     correction["boundary_sequence_max"] = 4
     _put_quality_events(layout, (start, end, correction))
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=1, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1850,7 +1874,7 @@ def test_status_returns_empty_quality_window_when_no_events_are_stored(
 ) -> None:
     layout = _layout(tmp_path)
     _state_db(layout)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))
 
@@ -1880,7 +1904,7 @@ def test_status_reports_fraction_only_for_positive_integer_totals(
         "timestamp": "2026-09-08T09:03:00+00:00",
     }
     _put_runtime_events(layout, [row])
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     result = collect_operator_status(
         layout,
@@ -1921,7 +1945,7 @@ def test_status_rejects_quality_events_with_malformed_field_types(
     event = factory("2026-09-08T09:00:00+00:00")
     event[key] = value
     _put_raw_quality_event(layout, event)
-    monkeypatch.setattr(status_module, "collect_spool_metrics", lambda *_args, **_kwargs: _spool())
+    monkeypatch.setattr(status_module, "collect_spool_window_metrics", lambda *_args, **_kwargs: _spool())
 
     with pytest.raises(OperatorStatusError, match="invalid"):
         collect_operator_status(layout, hours=24, now=datetime(2026, 9, 8, 10, tzinfo=UTC))

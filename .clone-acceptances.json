@@ -8,7 +8,7 @@
     ],
     "tools": {
       "pyscn": {
-        "version": "1.33.1",
+        "version": "1.33.4",
         "min_lines": 8,
         "min_nodes": 20,
         "max_edit_distance": 50,
@@ -43,7 +43,7 @@
         ]
       },
       "jscpd": {
-        "version": "5.4.2",
+        "version": "5.4.3",
         "minTokens": 50,
         "minLines": 5,
         "maxLines": 1000000,

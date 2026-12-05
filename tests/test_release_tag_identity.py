@@ -188,3 +188,59 @@ def test_release_merge_confirmation(merged: bool, head: str, base: str, merge_sh
     script += 'merged_pr="$(gh ' + repr(response) + ')"\n' + confirmation.split("\n", 1)[1]
     result = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
     assert (result.returncode == 0) is success
+
+
+@pytest.mark.parametrize(
+    "mismatch", ["none", "actor", "repository", "head", "base", "number", "event", "repo_id", "no_pr"]
+)
+def test_native_release_run_association(mismatch: str) -> None:
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
+    expression = workflow.split("[.workflow_runs[] | select(", 1)[1].split('\' <<< "${runs}")', 1)[0]
+    expression = "[.workflow_runs[] | select(" + expression
+    run = {
+        "id": 17,
+        "event": "workflow_dispatch" if mismatch == "event" else "pull_request",
+        "actor": {"login": "other" if mismatch == "actor" else "github-actions[bot]"},
+        "head_repository": {"full_name": "other/repo" if mismatch == "repository" else "owner/repo"},
+        "head_branch": "release",
+        "head_sha": "other" if mismatch == "head" else "head",
+        "pull_requests": []
+        if mismatch == "no_pr"
+        else [
+            {
+                "number": 8 if mismatch == "number" else 7,
+                "head": {"sha": "head", "repo": {"id": 2 if mismatch == "repo_id" else 1}},
+                "base": {"sha": "other" if mismatch == "base" else "base", "repo": {"id": 1}},
+            }
+        ],
+    }
+    result = subprocess.run(
+        [
+            "jq",
+            "-r",
+            "--arg",
+            "repo",
+            "owner/repo",
+            "--arg",
+            "head",
+            "head",
+            "--arg",
+            "base",
+            "base",
+            "--arg",
+            "branch",
+            "release",
+            "--argjson",
+            "number",
+            "7",
+            "--argjson",
+            "repo_id",
+            "1",
+            expression,
+        ],
+        input=json.dumps({"workflow_runs": [run]}),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout.strip() == ("17" if mismatch == "none" else "")

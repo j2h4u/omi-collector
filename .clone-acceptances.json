@@ -296,12 +296,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "2bb48d237e927b79ec9039d4f4b8d964a65dfd363772e8a10ef28065a83538c5",
-      "count": 1,
-      "reason": "Prefix terminalization and unprocessable marking update different source types/lifecycles/dispositions with different conditional-update safety guards. Their similar durable SQL/error structure is not interchangeable terminal authority. Reviewed pair: src/omi_collector/capture/adapters/quarantine.py:638-652 ~ src/omi_collector/capture/adapters/quarantine.py:702-716."
-    },
-    {
-      "detector": "jscpd",
       "identity": "2c5e9f0fe3254c094fa7b6bcbefe59c9587ccb67222e7691ebaaea7a5cd8f062",
       "count": 1,
       "reason": "Device info requires confirmation and GATT communication while metrics reads the local ledger; similar CLI signatures have different effects. Reviewed pair: src/omi_collector/cli.py:715-724 ~ src/omi_collector/cli.py:993-1000."
@@ -1688,12 +1682,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "7efccc7f57facfa7fc5565324999f6c94b8af42f3102766f72eacb5b3ede9040",
-      "count": 1,
-      "reason": "Salvage inventory and terminal marker writes classify different failures and effects; both deliberately rethrow fatal storage errors while retaining evidence for other errors. Common exception idiom preserves safety at separate effect boundaries. Reviewed pair: src/omi_collector/capture/application/quarantine_maintenance.py:458-467 ~ src/omi_collector/capture/application/quarantine_maintenance.py:690-703."
-    },
-    {
-      "detector": "pyscn",
       "identity": "823d53d4893ae90f3864132b8b196fb2c8bba9336b475ad5697a0adc3c3a317d",
       "count": 1,
       "reason": "Ensuring configured staging directories may create/fsync them; absolute-root resolution validates declared path ancestry and type without that mutation policy. Keep distinct initialization and path-resolution authority. Reviewed pair: src/omi_collector/capture/adapters/staging_filesystem.py:150-158 ~ src/omi_collector/capture/adapters/staging_filesystem.py:282-292."
@@ -2465,6 +2453,12 @@
       "identity": "4b4b14e9ed181c3fbceefefd5bed66527923aa35972a5b04ce292974959c1d0c",
       "count": 1,
       "reason": "These exception classes carry different information: state schema versions and SQLite storage fault codes. Their similar constructors do not share a contract. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:64-75 ~ src/omi_collector/capture/application/storage_fault.py:6-17."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "25540af0399b2e4475513d3195f8685997ed2db1383becee45b2f708556e4345",
+      "count": 1,
+      "reason": "Direct tail and conflict deletion uses each child table’s own key; evidence chunk deletion joins through its parent and orders by a composite key. The shared expiry guard and chunk limit preserve separate dependency and deletion-order contracts. Reviewed pair: src/omi_collector/capture/adapters/quarantine.py:843-854 ~ src/omi_collector/capture/adapters/quarantine.py:857-868."
     }
   ]
 }

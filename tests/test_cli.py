@@ -1706,3 +1706,122 @@ def test_sync_constructs_production_presence_scheduler_once(monkeypatch: pytest.
     assert result.exit_code == 0
     assert factory_calls == [("AA:BB:CC:DD:EE:FF", "hci0")]
     assert captured == [sentinel]
+
+
+def test_busy_status_reports_only_fresh_progress(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from omi_collector.capture.application import operational_telemetry
+
+    config_path = _layout(tmp_path)
+    loaded = cli._load_config(config_path)
+    identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
+    messages: list[bytes] = []
+    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(operational_telemetry, "system_host_boot_id", lambda: identity.boot_id)
+    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    service: dict[str, object] = {
+        "available": True,
+        "active_state": "active",
+        "sub_state": "running",
+        "main_pid": 42,
+        "invocation_id": identity.invocation_id,
+        "status_text": messages[-1].decode().removeprefix("STATUS="),
+    }
+    monkeypatch.setattr(cli, "_systemd_service_status", lambda: dict(service))
+
+    def fail(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise TransientInternalAudioStorageError("busy", sqlite_errorcode=5)
+
+    monkeypatch.setattr(operator_status, "collect_operator_status", fail)
+    result = CliRunner().invoke(app, ["device", "status", "--config", str(config_path)])
+    assert result.exit_code == 0
+    payload = cast(dict[str, object], json.loads(result.stdout))
+    assert payload["status"] == "partial"
+    assert payload["database_sections"] == "unavailable"
+    assert (
+        cast(dict[str, object], cast(dict[str, object], payload["runtime"])["transfer"])["payload_bytes"]
+        == _sync_progress().payload_bytes
+    )
+    assert "status_text" not in cast(dict[str, object], payload["service"])
+
+    for field, invalid in (("active_state", "failed"), ("invocation_id", "other"), ("status_text", "{}")):
+        changed = dict(service, **{field: invalid})
+        monkeypatch.setattr(cli, "_systemd_service_status", lambda changed=changed: dict(changed))
+        result = CliRunner().invoke(app, ["device", "status", "--config", str(config_path)])
+        assert result.exit_code == 1
+    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress(state="fatal"))
+    assert messages[-1] == b"STATUS={}"
+
+
+def test_busy_progress_rejects_stale_malformed_and_wrong_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    loaded = cli._load_config(_layout(tmp_path))
+    identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
+    messages: list[bytes] = []
+    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: 100.0)
+    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    payload = cast(dict[str, object], json.loads(messages[0].decode().removeprefix("STATUS=")))
+    service: dict[str, object] = {
+        "available": True,
+        "active_state": "active",
+        "sub_state": "running",
+        "main_pid": 1,
+        "invocation_id": identity.invocation_id,
+    }
+    for update in (
+        {"monotonic": 69.0},
+        {"config": "wrong"},
+        {"boot": "wrong"},
+        {"progress": {"status": "progress"}},
+        {"monotonic": float("nan")},
+    ):
+        service["status_text"] = json.dumps(payload | update)
+        assert cli._busy_progress(loaded, service, identity.boot_id) is None
+
+
+def test_progress_notification_does_not_block_on_full_systemd_socket(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    address = str(tmp_path / "notify.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(address)
+        monkeypatch.setenv("NOTIFY_SOCKET", address)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+            sender.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                for _ in range(1000):
+                    sender.sendto(b"fill", address)
+        identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
+        cli._notify_progress("fingerprint", identity, _sync_progress())
+
+
+def test_status_uses_live_progress_when_real_database_is_exclusively_locked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from omi_collector.capture.application import operational_telemetry
+
+    config_path = _layout(tmp_path)
+    loaded = cli._load_config(config_path)
+    identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
+    messages: list[bytes] = []
+    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(operational_telemetry, "system_host_boot_id", lambda: identity.boot_id)
+    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    service: dict[str, object] = {
+        "available": True,
+        "active_state": "active",
+        "sub_state": "running",
+        "main_pid": 42,
+        "invocation_id": identity.invocation_id,
+        "status_text": messages[-1].decode().removeprefix("STATUS="),
+    }
+    monkeypatch.setattr(cli, "_systemd_service_status", lambda: dict(service))
+    with closing(sqlite3.connect(loaded.storage.collector.state_db)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        result = CliRunner().invoke(app, ["device", "status", "--config", str(config_path)])
+    assert result.exit_code == 0
+    payload = cast(dict[str, object], json.loads(result.stdout))
+    assert payload["status"] == "partial"
+    assert cast(dict[str, object], payload["runtime"])["state"] == "transferring"
+    assert payload["database_sections"] == "unavailable"

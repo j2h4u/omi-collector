@@ -492,17 +492,7 @@ class ResidualExpiry:
     age_expired: bool = True
 
 
-@dataclass(frozen=True, slots=True)
-class CanonicalExpiry:
-    """Delete canonical bytes only after terminal expiry without publication refs."""
-
-    source_phase: AudioPhase
-    age_expired: bool = True
-    cohort_references: bool = False
-    stage_references: bool = False
-
-
-QuarantineEvent = CertifiedPrefix | MarkUnprocessable | QuarantineOpened | ResidualExpiry | CanonicalExpiry
+QuarantineEvent = CertifiedPrefix | MarkUnprocessable | QuarantineOpened | ResidualExpiry
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,19 +571,9 @@ def _residual_expiry(disposition: QuarantineDisposition, event: object) -> Quara
     return QuarantineDecision(disposition, QuarantineAction.RETIRE, "expired residual evidence retired")
 
 
-def _canonical_expiry(disposition: QuarantineDisposition, event: object) -> QuarantineDecision:
-    assert isinstance(event, CanonicalExpiry)
-    if disposition is not QuarantineDisposition.UNPROCESSABLE or event.source_phase is not AudioPhase.BLOCKED:
-        return _quarantine_refuse(disposition)
-    if not event.age_expired or event.cohort_references or event.stage_references:
-        return QuarantineDecision(disposition, QuarantineAction.KEEP, "canonical source remains pinned")
-    return QuarantineDecision(disposition, QuarantineAction.RETIRE, "expired unreferenced canonical source retired")
-
-
 _QUARANTINE_HANDLERS: dict[type[object], Callable[[QuarantineDisposition, object], QuarantineDecision]] = {
     QuarantineOpened: _quarantine_opened,
     CertifiedPrefix: _certified_prefix,
     MarkUnprocessable: _mark_unprocessable,
     ResidualExpiry: _residual_expiry,
-    CanonicalExpiry: _canonical_expiry,
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
 from json import dumps
 from os import fsync, statvfs
 from pathlib import Path
@@ -137,3 +138,18 @@ def quarantine_payload(store: StagingStore, item_id: str) -> dict[str, object]:
     payload = storage_call(lambda: store.state_db.get(StateKind.QUARANTINE, item_id))
     assert payload is not None
     return payload
+
+
+def seed_legacy_terminal(store: StagingStore, source_id: str, reason: str) -> None:
+    """Reproduce terminal source rows written by earlier releases."""
+    from omi_collector.capture.adapters import quarantine
+
+    now = quarantine._wall_clock_ns()
+    deadline = now + int(store._filesystem._terminal_retention_seconds * 1_000_000_000)
+    with closing(store.state_db.open_connection()) as connection:
+        connection.execute(
+            "UPDATE capture_source SET quarantine_disposition='unprocessable', terminal_reason=?, "
+            "terminal_time=?, retention_deadline=? WHERE source_id=?",
+            (reason, str(now), str(deadline), source_id),
+        )
+        connection.commit()

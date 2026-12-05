@@ -34,7 +34,7 @@ from omi_collector.capture.application.quarantine_maintenance import (
 from omi_collector.capture.application.storage_fault import TransientInternalAudioStorageError
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
 from omi_collector.config import CollectorConfig, RetryConfig
-from staging_test_factory import StagingStore, attempt_source, closure_rows
+from staging_test_factory import StagingStore, attempt_source, closure_rows, seed_legacy_terminal
 
 
 def _run(coro: object) -> object:
@@ -918,7 +918,7 @@ def test_salvage_skips_retained_terminal_sources_but_keeps_actionable_source(
     store = _store(tmp_path)
     published, unprocessable, actionable = _quarantine_sources(store, (1, 1, 1))
     store.admit_quarantined_prefix(published)
-    store.mark_quarantine_unprocessable(unprocessable, "test terminal evidence")
+    seed_legacy_terminal(store, unprocessable, "test terminal evidence")
     terminal_before = {source: _source_snapshot(store, source) for source in (published, unprocessable)}
     classified: list[str] = []
     original_classify = quarantine._quarantine_state

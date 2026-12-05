@@ -29,7 +29,7 @@ from omi_collector.capture.application.storage_fault import (
 from omi_collector.capture.domain.quarantine_machine import QuarantineState
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
 from omi_collector.config import CollectorConfig, ReadyConfig, StagingRetentionConfig, WriterConfig
-from staging_test_factory import StagingStore, attempt_records, attempt_source
+from staging_test_factory import StagingStore, attempt_records, attempt_source, seed_legacy_terminal
 
 
 def _record(marker: int) -> bytes:
@@ -216,22 +216,6 @@ def test_quarantine_preserves_exact_records_tail_and_conflict_evidence(tmp_path:
         attempt.close()
 
 
-def test_terminal_reason_is_distinct_from_original_quarantine_reason(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    attempt = _attempt(store)
-    attempt.accept_chunk(100, _record(1))
-    source_id = store.quarantine_attempt_source(attempt.attempt_id)
-
-    store.mark_quarantine_unprocessable(source_id, "terminal proof failed")
-
-    row = _source_row(store, source_id)
-    assert row is not None and row[2] == "framing_unresolved"
-    assert row is not None and row[3] == "unprocessable"
-    assert row is not None and row[5] == "terminal proof failed"
-    assert row is not None and row[6] is not None
-    attempt.close()
-
-
 def test_unexpected_quarantine_disposition_is_invalid_without_mutation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -283,8 +267,6 @@ def test_ready_custody_conflict_cannot_be_salvaged_or_terminally_deleted(
         with pytest.raises(QuarantineCustodyHoldError, match="unresolved custody") as admission_error:
             store.admit_quarantined_prefix(source_id)
         assert OpportunisticRuntime().classify_quarantine_error(admission_error.value) == "deferred"
-        with pytest.raises(QuarantineCustodyHoldError, match="unresolved custody"):
-            store.mark_quarantine_unprocessable(source_id, "could not authenticate")
         now += 2_000_000_000
         assert store.sweep_terminal_quarantine().progressed is False
         assert _source_row(store, source_id) == before
@@ -320,7 +302,7 @@ def test_opaque_quarantine_sources_are_not_salvaged_and_expire_after_terminal_re
         assert source_id not in store.quarantined_attempts()
         with pytest.raises(QuarantinePublishError, match="cannot be admitted"):
             store.admit_quarantined_prefix(source_id)
-        store.mark_quarantine_unprocessable(source_id, "opaque evidence cannot be authenticated")
+        seed_legacy_terminal(store, source_id, "opaque evidence cannot be authenticated")
         now += 999_999_999
         assert store.sweep_terminal_quarantine().removed_source_ids == ()
         publication_generation = store.state_db.get_generation()
@@ -347,8 +329,7 @@ def test_v2_stage_reference_protects_quarantine_canonical_rows(tmp_path: Path) -
                 ("f" * 64, 0, source_id, 0, 1, (100).to_bytes(8, "big"), (101).to_bytes(8, "big"), "a" * 64),
             )
             connection.commit()
-            assert quarantine_module._canonical_references(connection, source_id) == (False, True)
-            assert "ready_v2_stage_range" in quarantine_module._canonical_delete_eligible_sql()
+            assert "ready_v2_stage_range" in quarantine_module._empty_source_delete_eligible_sql()
     finally:
         attempt.close()
 
@@ -553,8 +534,6 @@ def test_corrupt_source_digest_becomes_indefinite_custody_hold(tmp_path: Path, m
         )
         assert record is not None and record[0] == raw[4:]
         assert source_id not in store.quarantined_attempts()
-        with pytest.raises(QuarantineCustodyHoldError):
-            store.mark_quarantine_unprocessable(source_id, "bad source")
         monkeypatch.setattr(
             "omi_collector.capture.adapters.quarantine.authenticate_capture_source",
             lambda *_args, **_kwargs: pytest.fail("held source was rehashed"),
@@ -820,10 +799,8 @@ def test_unclassified_evidence_cannot_expire_or_starve_later_terminal_source(
     try:
         unresolved.accept_chunk(100, _record(1), b"uncertain tail")
         unresolved_id = store.quarantine_attempt_source(unresolved.attempt_id)
-        terminal.accept_chunk(200, _record(2))
-        assert terminal.finish_read(DoneNotification(0, 201), RECORD_SIZE)
         terminal_id = store.quarantine_attempt_source(terminal.attempt_id)
-        store.mark_quarantine_unprocessable(terminal_id, "explicit terminal disposition")
+        seed_legacy_terminal(store, terminal_id, "explicit terminal disposition")
         with closing(store.state_db.open_connection()) as connection:
             connection.execute(
                 "UPDATE capture_source SET terminal_time='1', retention_deadline='1' WHERE source_id=?",
@@ -864,7 +841,7 @@ def test_terminal_quarantine_obeys_retention_deadline_and_keeps_unterminalized_s
         aged.accept_chunk(100, residual)
         assert aged.finish_read(DoneNotification(0, 101), RECORD_SIZE)
         aged_id = store.quarantine_attempt_source(aged.attempt_id)
-        store.mark_quarantine_unprocessable(aged_id, "cannot authenticate")
+        seed_legacy_terminal(store, aged_id, "cannot authenticate")
         live.accept_chunk(200, _record(4))
         live_id = store.quarantine_attempt_source(live.attempt_id)
         now += 72_000_000_000 - 1
@@ -881,8 +858,9 @@ def test_terminal_quarantine_obeys_retention_deadline_and_keeps_unterminalized_s
         assert row is not None and row[0] == residual[4:]
         now += 1
 
-        assert store.sweep_terminal_quarantine().removed_source_ids == (aged_id,)
-        assert attempt_source(store, aged_id) is None
+        assert store.sweep_terminal_quarantine().removed_source_ids == ()
+        assert attempt_records(store, aged_id) == (residual,)
+        assert attempt_source(store, aged_id) is not None
         assert attempt_source(store, live_id) is not None
     finally:
         aged.close()
@@ -906,7 +884,7 @@ def _quarantine_child_count(store: StagingStore, source_id: str) -> int:
         )
 
 
-def test_terminal_quarantine_sweep_k1_bounds_children_and_converges(
+def test_terminal_quarantine_sweep_preserves_legacy_audio_and_residuals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 1_000_000_000
@@ -922,7 +900,7 @@ def test_terminal_quarantine_sweep_k1_bounds_children_and_converges(
             attempt.accept_chunk(100 + ordinal, _record(ordinal + 1))
         assert attempt.finish_read(DoneNotification(0, 103), 3 * RECORD_SIZE)
         source_id = store.quarantine_attempt_source(attempt.attempt_id)
-        store.mark_quarantine_unprocessable(source_id, "authentication failed")
+        seed_legacy_terminal(store, source_id, "authentication failed")
         evidence_id = "e" * 64
         with closing(store.state_db.open_connection()) as connection:
             connection.execute(
@@ -944,19 +922,10 @@ def test_terminal_quarantine_sweep_k1_bounds_children_and_converges(
         now += 1_000_000_000
         initial = _quarantine_child_count(store, source_id)
         assert initial == 7
-        removed: list[str] = []
-        for _ in range(initial):
-            before = _quarantine_child_count(store, source_id)
-            result = store.sweep_terminal_quarantine()
-            assert result.progressed
-            removed.extend(result.removed_source_ids)
-            after = _quarantine_child_count(store, source_id)
-            assert before - after == 1
-            if after:
-                assert store.quarantine_state(source_id) is QuarantineState.UNPROCESSABLE
-        assert removed == [source_id]
-        assert attempt_source(store, source_id) is None
-        assert store.sweep_terminal_quarantine().progressed is False
+        assert not store.sweep_terminal_quarantine().progressed
+        assert _quarantine_child_count(store, source_id) == initial
+        assert attempt_records(store, source_id) == tuple(_record(n) for n in range(1, 4))
+        assert attempt_source(store, source_id) is not None
     finally:
         attempt.close()
 
@@ -977,7 +946,7 @@ def test_terminal_quarantine_sweep_preserves_referenced_canonical_record(
         attempt.accept_chunk(100, raw)
         assert attempt.finish_read(DoneNotification(0, 101), RECORD_SIZE)
         source_id = store.quarantine_attempt_source(attempt.attempt_id)
-        store.mark_quarantine_unprocessable(source_id, "authentication failed")
+        seed_legacy_terminal(store, source_id, "authentication failed")
         cohort_id = "c" * 64
         with closing(store.state_db.open_connection()) as connection:
             connection.execute(
@@ -998,8 +967,9 @@ def test_terminal_quarantine_sweep_preserves_referenced_canonical_record(
             connection.execute("DELETE FROM publication_cohort_member WHERE cohort_id = ?", (cohort_id,))
             connection.execute("DELETE FROM publication_cohort WHERE cohort_id = ?", (cohort_id,))
             connection.commit()
-        assert store.sweep_terminal_quarantine().removed_source_ids == (source_id,)
-        assert attempt_source(store, source_id) is None
+        assert store.sweep_terminal_quarantine().removed_source_ids == ()
+        assert attempt_records(store, source_id) == (raw,)
+        assert attempt_source(store, source_id) is not None
     finally:
         attempt.close()
 
@@ -1008,7 +978,7 @@ def test_corrupt_quarantine_state_is_retained_without_mutation(tmp_path: Path) -
     store = _store(tmp_path)
     attempt = _attempt(store)
     source_id = store.quarantine_attempt_source(attempt.attempt_id)
-    store.mark_quarantine_unprocessable(source_id, "terminal proof failed")
+    seed_legacy_terminal(store, source_id, "terminal proof failed")
     with closing(store.state_db.open_connection()) as connection:
         connection.execute(
             "UPDATE capture_source SET retention_deadline = 'not-a-time' WHERE source_id = ?", (source_id,)
@@ -1029,3 +999,68 @@ def test_quarantine_read_helper_closes_materialized_cursor() -> None:
     with pytest.raises(sqlite3.ProgrammingError):
         cursor.fetchone()
     connection.close()
+
+
+@pytest.mark.parametrize("deleted_count", (1, 2))
+def test_legacy_partial_cleanup_preserves_audio_and_does_not_starve_empty_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted_count: int
+) -> None:
+    now = 1_000_000_000
+    monkeypatch.setattr("omi_collector.capture.adapters.quarantine._wall_clock_ns", lambda: now)
+    store = _store(
+        tmp_path,
+        config=CollectorConfig(staging_retention=StagingRetentionConfig(terminal_retention_seconds=1.0)),
+    )
+    attempts = sorted(
+        (_attempt(store, start=100, count=2), _attempt(store, start=200, count=2)), key=lambda a: a.attempt_id
+    )
+    audio, empty = attempts
+    try:
+        audio.accept_chunk(audio.descriptor.start_sequence, _record(1) + _record(2))
+        audio_id = store.quarantine_attempt_source(audio.attempt_id)
+        empty_id = store.quarantine_attempt_source(empty.attempt_id)
+        seed_legacy_terminal(store, audio_id, "legacy terminal")
+        with closing(store.state_db.open_connection()) as connection:
+            connection.execute(
+                "DELETE FROM capture_record WHERE source_id=? AND ordinal < ?", (audio_id, deleted_count)
+            )
+            connection.commit()
+        now += 1_000_000_000
+
+        assert store.sweep_terminal_quarantine().removed_source_ids == (empty_id,)
+        assert attempt_records(store, audio_id) == tuple(_record(n) for n in range(deleted_count + 1, 3))
+        assert attempt_source(store, audio_id) is not None
+        assert not store.sweep_terminal_quarantine().progressed
+    finally:
+        for attempt in attempts:
+            attempt.close()
+
+
+def test_legacy_terminal_source_with_only_unconfirmed_bytes_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_000_000_000
+    monkeypatch.setattr("omi_collector.capture.adapters.quarantine._wall_clock_ns", lambda: now)
+    store = _store(
+        tmp_path, config=CollectorConfig(staging_retention=StagingRetentionConfig(terminal_retention_seconds=1))
+    )
+    attempt = _attempt(store)
+    try:
+        source_id = store.quarantine_attempt_source(attempt.attempt_id)
+        with closing(store.state_db.open_connection()) as connection:
+            connection.execute(
+                "INSERT INTO capture_conflict(source_id, chunk_ordinal, leg_generation, absolute_byte_offset, reason, bytes) "
+                "VALUES (?, 0, 1, 0, 'replay_mismatch', X'0102')",
+                (source_id,),
+            )
+            connection.commit()
+        now += 1_000_000_000
+        assert not store.sweep_terminal_quarantine().progressed
+        with closing(store.state_db.open_connection(read_only=True)) as connection:
+            assert (
+                connection.execute("SELECT bytes FROM capture_conflict WHERE source_id=?", (source_id,)).fetchone()[0]
+                == b"\x01\x02"
+            )
+        assert attempt_source(store, source_id) is not None
+    finally:
+        attempt.close()

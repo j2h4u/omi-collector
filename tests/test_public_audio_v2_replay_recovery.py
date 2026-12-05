@@ -253,7 +253,9 @@ def test_unique_prefix_before_frontier_does_not_block_later_source_after_restart
     assert restarted.recover_and_publish().state == "waiting"
     assert len(tuple(ready.iterdir())) == 2
     assert any({path.name: path.read_bytes() for path in bundle.iterdir()} == old_files for bundle in ready.iterdir())
-    assert _source_state(store.state_db, replay_id)[0] == "retiring"
+    replay_state = _source_state(store.state_db, replay_id)
+    assert replay_state is not None
+    assert replay_state[0] == "retiring"
 
 
 def test_accepted_cohort_with_impossible_complete_cursor_fails_stopped(

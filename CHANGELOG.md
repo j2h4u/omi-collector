@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.31](https://github.com/j2h4u/omi-collector/compare/v1.1.30...v1.1.31) (2026-12-05)
+
+
+### Fixes
+
+* **qa:** match exact Coverage.py function identities ([3cb42f7](https://github.com/j2h4u/omi-collector/commit/3cb42f7d22d4595c64961a20b8d1bc91b3ed2175))
+
+
+### Maintenance
+
+* **deps:** update isolated QA tools ([3cb42f7](https://github.com/j2h4u/omi-collector/commit/3cb42f7d22d4595c64961a20b8d1bc91b3ed2175))
+
 ## [1.1.30](https://github.com/j2h4u/omi-collector/compare/v1.1.29...v1.1.30) (2026-12-05)
 
 

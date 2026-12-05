@@ -182,10 +182,17 @@ class ScanDiagnosticsFacade:
             return {"hci": {"available": False, "failure": "generation_unavailable"}, "bluez": _unavailable()}
         hci: dict[str, object]
         try:
+            started, before = self._worker.probe_marker()
             available = await self._worker.probe(worker_generation)
             if self._generation != generation or self._worker.generation != worker_generation:
                 return {"hci": {"available": False, "failure": "generation_unavailable"}, "bluez": _unavailable()}
+            ended, after = self._worker.probe_marker()
             hci = self._worker.snapshot()
+            hci["probe"] = {
+                "started_monotonic": started,
+                "ended_monotonic": ended,
+                "counts_delta": {name: count - before[name] for name, count in after.items()} if available else None,
+            }
             if not available:
                 hci.update({"available": False, "radio_evidence_available": False})
         except Exception as error:  # noqa: BLE001 - diagnostic availability cannot affect collection

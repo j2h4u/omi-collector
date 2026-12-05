@@ -62,6 +62,9 @@ class _FakeHciWorker:
     def end_probe(self, generation: int) -> None:
         self.ended_generations.append(generation)
 
+    def probe_marker(self) -> tuple[float, dict[str, int]]:
+        return 1.0, {"legacy_advertising": 3}
+
     def snapshot(self) -> dict[str, object]:
         self.snapshot_generations.append(self.generation)
         return {"status": "available", "counts": {"legacy_advertising": 3}}
@@ -217,6 +220,44 @@ def test_facade_reads_selected_bluez_adapter_and_scopes_device_count(monkeypatch
     assert bus.disconnected
     assert worker.healthy_generations == [1]
     assert worker.probe_generations == worker.ended_generations == [1]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_probe_snapshot_records_boundary_deltas_only_when_available(
+    monkeypatch: pytest.MonkeyPatch, available: bool
+) -> None:
+    class CountingWorker(_FakeHciWorker):
+        def __init__(self) -> None:
+            super().__init__()
+            self.count = 4
+
+        def probe_marker(self) -> tuple[float, dict[str, int]]:
+            return float(self.count), {"legacy_advertising": self.count}
+
+        async def probe(self, generation: int) -> bool:
+            self.probe_generations.append(generation)
+            self.count = 7
+            return available
+
+    async def bluez(_adapter: str) -> dict[str, object]:
+        return store_module._unavailable()
+
+    worker = CountingWorker()
+    facade = store_module.ScanDiagnosticsFacade("hci0", worker=cast(HciScanDiagnostics, worker))
+    monkeypatch.setattr(store_module, "_bluez_snapshot", bluez)
+
+    async def run() -> dict[str, object]:
+        await facade.prepare(1)
+        return await facade.snapshot(1)
+
+    hci = asyncio.run(run())["hci"]
+    assert hci["probe"] == {  # type: ignore[index]
+        "started_monotonic": 4.0,
+        "ended_monotonic": 7.0,
+        "counts_delta": {"legacy_advertising": 3} if available else None,
+    }
+    if not available:
+        assert hci["radio_evidence_available"] is False  # type: ignore[index]
 
 
 def test_facade_close_wakes_probe_and_cancel_releases_probe_ownership(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -176,6 +176,10 @@ class ScanDiagnostics:
             "scan_commands": {f"0x{opcode:04x}": dict(value) for opcode, value in self._command_status.items()},
         }
 
+    def probe_marker(self) -> tuple[float, dict[str, int]]:
+        """Capture a monotonic boundary and the current bounded HCI counters."""
+        return self._clock(), self._counts.copy()
+
     @property
     def _capture_mode(self) -> str:
         return "full" if self._capture_state in ("probing", "probe_recovered") else self._capture_state

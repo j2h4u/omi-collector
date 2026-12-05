@@ -211,7 +211,7 @@ def test_stale_report_cannot_hide_duplicate_function(tmp_path: Path, capsys: pyt
             "    return value\n"
         )
     assert crap_gate_main(["--coverage", str(report), "--src", str(source_root)]) == 1
-    assert "missing source lines" in capsys.readouterr().out
+    assert "missing function metrics" in capsys.readouterr().out
 
 
 def test_duplicate_empty_and_excluded_functions_are_valid(tmp_path: Path) -> None:
@@ -229,14 +229,33 @@ def test_duplicate_empty_and_excluded_functions_are_valid(tmp_path: Path) -> Non
     assert all(metric.coverage_fraction == 1.0 for metric in metrics)
 
 
-@pytest.mark.parametrize("field,lines", [("executed_lines", [True]), ("missing_lines", [0]), ("missing_lines", [2])])
-def test_invalid_duplicate_coverage_lines_fail(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str, lines: list[int]
-) -> None:
+@pytest.mark.parametrize("change", ["missing_line", "wrong_suffix", "duplicate", "stale_line"])
+def test_invalid_function_identity_fails(tmp_path: Path, change: str) -> None:
     source_root, report = _real_coverage(tmp_path, "def work():\n    return 1\nwork()\ndef work():\n    return 2\n")
     data = _load_coverage_report(report)
-    file_data = cast(dict[str, object], next(iter(data["files"].values())))
-    file_data[field] = lines
-    report.write_text(json.dumps(data), encoding="utf-8")
-    assert crap_gate_main(["--coverage", str(report), "--src", str(source_root)]) == 1
-    assert "CRAP gate failed:" in capsys.readouterr().out
+    functions = next(iter(data["files"].values()))["functions"]
+    if change == "missing_line":
+        del cast(dict[str, object], functions["work"])["start_line"]
+    elif change == "wrong_suffix":
+        functions["work@99"] = functions.pop("work@4")
+    elif change == "duplicate":
+        functions["work@1"] = functions["work"]
+    else:
+        functions["work"]["start_line"] = 99
+    with pytest.raises(ValueError):
+        _function_metrics_from_report(data, source_root)
+
+
+def test_nested_duplicate_names_use_individual_real_coverage(tmp_path: Path) -> None:
+    source_root, report = _real_coverage(
+        tmp_path,
+        "def outer():\n    def inner():\n        return 1\n    return inner()\nouter()\n"
+        "def outer():\n    def inner():\n        return 2\n    return inner()\n",
+    )
+    metrics = _function_metrics_from_report(_load_coverage_report(report), source_root)
+    assert [(m.key, m.start_line, m.coverage_fraction) for m in metrics] == [
+        ("worker.py::outer", 1, 1.0),
+        ("worker.py::outer.inner", 2, 1.0),
+        ("worker.py::outer", 6, 0.0),
+        ("worker.py::outer.inner", 7, 0.0),
+    ]

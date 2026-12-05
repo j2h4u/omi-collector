@@ -1,13 +1,12 @@
 import argparse
 import ast
 import json
-from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypedDict, cast
 
-from coverage import Coverage, CoverageException
+from coverage import CoverageException
 from radon.complexity import cc_visit_ast
 
 DEFAULT_THRESHOLD = 30.0
@@ -20,6 +19,7 @@ class _FunctionSummary(TypedDict):
 
 
 class _CoverageFunctionEntry(TypedDict):
+    start_line: int
     summary: _FunctionSummary
 
 
@@ -94,44 +94,6 @@ def _function_blocks(node: ast.AST, prefix: tuple[str, ...] = ()) -> list[tuple[
     return items
 
 
-def _coverage_lines(file_data: dict[str, object], field: str) -> set[int]:
-    value = file_data.get(field)
-    if not isinstance(value, list):
-        raise ValueError(f"coverage data has no {field} array for colliding function names")
-    lines = {_expect_int(line, f"coverage {field} contains an invalid line") for line in value}
-    if any(line <= 0 for line in lines):
-        raise ValueError(f"coverage {field} contains an invalid line")
-    return lines
-
-
-def _body_lines(node: _FunctionNode) -> set[int]:
-    end_line = node.body[-1].end_lineno
-    if end_line is None:
-        raise ValueError("function body has no end line")
-    return set(range(node.body[0].lineno, end_line + 1))
-
-
-def _positional_coverage(
-    node: _FunctionNode, file_data: dict[str, object], source_statements: set[int]
-) -> _CoverageFunctionEntry:
-    lines = _body_lines(node)
-    # Nested bodies belong to their own functions, including methods of local classes.
-    for child in ast.walk(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child is not node:
-            lines -= _body_lines(child)
-    excluded = _coverage_lines(file_data, "excluded_lines")
-    executed = _coverage_lines(file_data, "executed_lines")
-    missing = _coverage_lines(file_data, "missing_lines")
-    if executed & missing:
-        raise ValueError("coverage executed and missing lines overlap")
-    if source_statements & lines - (excluded | executed | missing):
-        raise ValueError(f"coverage report is missing source lines for function at line {node.lineno}")
-    lines -= excluded
-    covered = lines & executed
-    statements = covered | (lines & missing)
-    return {"summary": {"covered_lines": len(covered), "num_statements": len(statements)}}
-
-
 def _load_coverage_report(path: Path) -> _CoverageReport:
     raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
     raw_report = _expect_dict(raw, "coverage report is not an object")
@@ -173,39 +135,37 @@ def _function_metrics_from_file(
     source_root: Path,
 ) -> list[FunctionMetric]:
     relative_path = file_path.name if file_path == source_root else file_path.relative_to(source_root).as_posix()
-    source_text = file_path.read_text(encoding="utf-8")
     file_object = _expect_dict(file_data, f"coverage data for {relative_path} is invalid")
     functions = _expect_dict(file_object.get("functions"), f"coverage data for {relative_path} has no functions object")
-    metrics: list[FunctionMetric] = []
-    missing: list[str] = []
-    blocks = _function_blocks(ast.parse(source_text))
-    counts = Counter(qualname for qualname, _, _ in blocks)
-    source_statements: set[int] = set()
-    if any(count > 1 for count in counts.values()):
-        analysis = Coverage(data_file=None, config_file=False)
-        try:
-            source_statements = set(analysis.analysis2(str(file_path))[1])
-        finally:
-            analysis.get_data().close(force=True)
-    for qualname, node, block in blocks:
-        coverage_entry = functions.get(qualname)
-        if coverage_entry is None:
-            missing.append(f"{relative_path}::{qualname}")
+    entries: dict[tuple[str, int], object] = {}
+    for name, entry in functions.items():
+        if name == "":
             continue
-        metric = _metric_for_function(relative_path, qualname, block, coverage_entry)
-        if counts[qualname] > 1:
-            metric = _metric_for_function(
-                relative_path, qualname, block, _positional_coverage(node, file_object, source_statements)
-            )
-        metrics.append(metric)
+        data = _expect_dict(entry, f"coverage data for {relative_path}::{name} is invalid")
+        line = _expect_int(data.get("start_line"), f"coverage data for {relative_path}::{name} has invalid start_line")
+        qualname, separator, suffix = name.rpartition("@")
+        if separator:
+            if not suffix.isdecimal() or int(suffix) != line:
+                raise ValueError(f"coverage data for {relative_path}::{name} has invalid line suffix")
+        else:
+            qualname = name
+        identity = (qualname, line)
+        if line <= 0 or identity in entries:
+            raise ValueError(f"coverage data for {relative_path}::{name} has invalid or duplicate identity")
+        entries[identity] = entry
+    blocks = _function_blocks(ast.parse(file_path.read_text(encoding="utf-8")))
+    expected = {(name, node.lineno) for name, node, _ in blocks}
+    missing = expected - entries.keys()
     if missing:
-        raise ValueError("coverage report is missing function metrics: " + ", ".join(missing))
-    unmatched = functions.keys() - counts.keys() - {""}
+        names = (f"{relative_path}::{name}:{line}" for name, line in sorted(missing))
+        raise ValueError("coverage report is missing function metrics: " + ", ".join(names))
+    unmatched = entries.keys() - expected
     if unmatched:
-        raise ValueError(
-            f"coverage report has unmatched function metrics for {relative_path}: {', '.join(sorted(unmatched))}"
-        )
-    return metrics
+        names = (f"{name}:{line}" for name, line in sorted(unmatched))
+        raise ValueError(f"coverage report has unmatched function metrics for {relative_path}: {', '.join(names)}")
+    return [
+        _metric_for_function(relative_path, name, block, entries[(name, node.lineno)]) for name, node, block in blocks
+    ]
 
 
 def _metric_for_function(

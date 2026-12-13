@@ -8,12 +8,12 @@ import pytest
 
 from omi_collector.capture.adapters.ble_link_observability import BleLinkObserver
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
-from omi_collector.capture.adapters.debug_logging import (
+from omi_collector.capture.adapters.debug_logging import set_runtime_status_sink
+from omi_collector.capture.adapters.operational_status import OperationalIdentity
+from omi_collector.capture.adapters.runtime_status_projection import (
     read_runtime_status,
-    set_runtime_status_sink,
     write_runtime_status_event,
 )
-from omi_collector.capture.adapters.operational_status import OperationalIdentity
 from omi_collector.operator_status import _project_runtime_status
 
 INVOCATION = "1" * 32

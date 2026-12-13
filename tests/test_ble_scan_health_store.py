@@ -10,11 +10,10 @@ import pytest
 
 import omi_collector.capture.adapters.ble_scan_health_store as store_module
 from omi_collector.capture.adapters.ble_scan_diagnostics import ScanDiagnostics as HciScanDiagnostics
-from omi_collector.capture.adapters.ble_scan_health_store import BleScanIncidentStore
+from omi_collector.capture.adapters.ble_scan_health_store import BleScanIncidentStore, read_ble_scan_incident_summary
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError, StateKind
 from omi_collector.capture.application.ble_scan_health import ScanIncidentContext
 from omi_collector.json_type_guards import is_dict
-from omi_collector.operator_status import _ble_scan_incident_summary
 
 
 class _FakeBus:
@@ -125,7 +124,7 @@ def test_incident_is_snapshotted_before_write_and_survives_reopen(tmp_path: Path
         "error_kind": None,
     }
     assert incident["diagnostics"] == {"generation": 1, "hci": {"status": "degraded"}}
-    summary = _ble_scan_incident_summary(StateDB(path, read_only=True))
+    summary = read_ble_scan_incident_summary(StateDB(path, read_only=True))
     assert summary["active"] is True
     assert summary["fault_category"] == "host_ble_receive_unavailable"
     assert "diagnostics" not in summary

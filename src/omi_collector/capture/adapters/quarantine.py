@@ -17,10 +17,8 @@ from ..domain.internal_audio_machine import (
     AudioPhase,
     AuthenticatedConflict,
     CertifiedPrefix,
-    MarkUnprocessable,
     QuarantineAction,
     QuarantineDisposition,
-    ResidualExpiry,
     SourceIntegrityHold,
     TerminalPrefix,
     quarantine_transition,
@@ -32,22 +30,20 @@ from ..domain.quarantine_disposition import classify_conflict
 from ..domain.quarantine_machine import (
     QuarantineState,
 )
+from . import quarantine_expiry
 from .collector_state_db import (
     StateDBError,
-    StateKind,
-    StateTransaction,
     raise_if_sqlite_corrupt,
     raise_if_sqlite_storage_fault,
 )
 from .internal_audio_store import (
     DEFAULT_CHUNK_LIMIT,
-    MAX_CHUNK_LIMIT,
     CaptureSourceIntegrityError,
     InternalAudioStore,
     InternalAudioStoreError,
     authenticate_capture_source,
 )
-from .sqlite_compaction import mark_retirement_compaction_pending
+from .quarantine_expiry import SweepResult
 from .staging_contract import (
     AttemptDescriptor,
     AttemptStateError,
@@ -89,14 +85,6 @@ class QuarantineSourceRetryableError(StagingError):
 
 
 _CUSTODY_HOLD_SQL = "(" + ",".join(f"'{reason}'" for reason in sorted(QUARANTINE_CUSTODY_HOLD_REASONS)) + ")"
-
-
-@dataclass(frozen=True, slots=True)
-class SweepResult:
-    """Rows removed and whether a bounded sweep made durable progress."""
-
-    removed_source_ids: tuple[str, ...]
-    progressed: bool
 
 
 class QuarantineSalvageDeferredError(Exception):
@@ -158,7 +146,7 @@ def _typed_quarantine_pending(filesystem: StagingFilesystem, reason: str) -> tup
                     str(row[0]),
                     str(row[1]),
                     reason,
-                    filesystem._terminal_retention_seconds,
+                    filesystem.terminal_retention_seconds,
                 )
     except (OSError, sqlite3.DatabaseError, StateDBError) as error:
         raise_if_sqlite_storage_fault(error)
@@ -409,7 +397,7 @@ def _require_authenticated_admission(
         raise StagingError("typed quarantine source changed during prefix authentication")
     try:
         with InternalAudioStore(filesystem.state_db, chunk_limit=page_limit) as audio_store:
-            prefix_digest = audio_store._prefix_digest(source_id, snapshot.record_count)
+            prefix_digest = audio_store.prefix_digest(source_id, snapshot.record_count)
     except InternalAudioStoreError as error:
         raise StagingError("typed quarantine prefix authentication is unavailable") from error
     if prefix_digest != snapshot.raw_sha256:
@@ -537,7 +525,7 @@ def admit_quarantined_prefix(
             raise QuarantineSalvageDeferredError("quarantine admission deferred")
         now_ns = _wall_clock_ns()
         terminal_time = str(now_ns)
-        deadline = str(now_ns + _seconds_to_nanoseconds(filesystem._terminal_retention_seconds))
+        deadline = str(now_ns + _seconds_to_nanoseconds(filesystem.terminal_retention_seconds))
         with filesystem.state_db.typed_write_transaction() as connection:
             snapshot = _read_typed_admission_snapshot(connection, source_id)
             if snapshot.disposition != "published_prefix" and snapshot != inspected:
@@ -588,7 +576,7 @@ def quarantine_attempt_source(filesystem: StagingFilesystem, attempt_id: str) ->
                 attempt_id,
                 lifecycle,
                 "attempt source preserved",
-                filesystem._terminal_retention_seconds,
+                filesystem.terminal_retention_seconds,
             )
     except AttemptStateError:
         raise
@@ -666,7 +654,7 @@ def _typed_terminalize_prefix(filesystem: StagingFilesystem, attempt_id: str) ->
                     attempt_id,
                     lifecycle,
                     "terminal prefix residual",
-                    filesystem._terminal_retention_seconds,
+                    filesystem.terminal_retention_seconds,
                 )
                 return
             cursor = connection.execute(
@@ -699,315 +687,16 @@ def sweep_terminal_quarantine(
     chunk_limit: int = DEFAULT_CHUNK_LIMIT,
 ) -> SweepResult:
     """Classify and expire terminal typed quarantine evidence."""
-    if type(chunk_limit) is not int or not 0 < chunk_limit <= MAX_CHUNK_LIMIT:
-        raise ValueError("chunk_limit must be between 1 and MAX_CHUNK_LIMIT")
-    if should_defer():
-        return SweepResult((), False)
-    return _typed_sweep_terminal_quarantine(filesystem, should_defer, chunk_limit)
-
-
-def _typed_sweep_terminal_quarantine(
-    filesystem: StagingFilesystem, should_defer: Callable[[], bool], chunk_limit: int
-) -> SweepResult:
-    now = _wall_clock_ns()
-    removed: list[str] = []
-    progressed = False
-    try:
-        with filesystem.state_db.typed_write_transaction() as connection:
-            changes_before = connection.total_changes
-            _classify_standalone_typed_evidence(filesystem, connection, now)
-            _classify_one_typed_opaque(filesystem, connection, now)
-            classification_changed = connection.total_changes != changes_before
-            expiry_changes_before = connection.total_changes
-            remaining = chunk_limit
-            if not should_defer():
-                source = _next_expired_typed_source(connection, now)
-                if source is not None:
-                    source_removed, spent = _sweep_one_typed_source(connection, source, now, remaining)
-                    remaining -= spent
-                    if source_removed:
-                        removed.append(source)
-            if remaining and not should_defer():
-                _sweep_one_expired_standalone(connection, now, remaining)
-            expired_rows_removed = connection.total_changes != expiry_changes_before
-            progressed = connection.total_changes != changes_before
-            if classification_changed or expired_rows_removed:
-                state = StateTransaction(connection)
-                if classification_changed:
-                    state.mark_publication_changed()
-                if expired_rows_removed:
-                    mark_retirement_compaction_pending(state)
-                state.finish()
-    except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise StagingError("typed quarantine retention sweep failed") from error
-    return SweepResult(tuple(removed), progressed)
-
-
-def _classify_one_typed_opaque(filesystem: StagingFilesystem, connection: sqlite3.Connection, now: int) -> None:
-    row = cast(
-        tuple[object] | None,
-        _db_one(
-            connection.execute(
-                "SELECT source_id FROM capture_source WHERE source_type = 'quarantine' "
-                "AND quarantine_opaque = 1 AND quarantine_disposition = 'unclassified' "
-                "AND COALESCE(block_reason, '') NOT IN " + _CUSTODY_HOLD_SQL + " ORDER BY source_id LIMIT 1"
-            )
-        ),
-    )
-    if row is not None:
-        _classify_typed_opaque(filesystem, connection, str(row[0]), (None, "blocked", "unclassified", 1), now)
-
-
-def _expired_typed_source_sql() -> str:
-    return (
-        "source_type = 'quarantine' AND lifecycle IN ('blocked','covered','retiring') "
-        "AND quarantine_disposition IN ('unprocessable','published_prefix') "
-        "AND (quarantine_disposition = 'published_prefix' OR "
-        "(committed_count = 0 AND NOT EXISTS "
-        "(SELECT 1 FROM capture_record WHERE source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_tail WHERE source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_conflict WHERE source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_observation WHERE source_id = capture_source.source_id))) "
-        "AND COALESCE(block_reason, '') NOT IN " + _CUSTODY_HOLD_SQL + " "
-        "AND NOT EXISTS (SELECT 1 FROM capture_framing_incident i WHERE i.incident_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
-        "WHERE h.source_id=capture_source.source_id "
-        "AND (h.disposition='pending' OR h.prior_lifecycle='blocked')) "
-        "AND retention_deadline != '' AND retention_deadline NOT GLOB '*[^0-9]*' "
-        "AND CAST(retention_deadline AS INTEGER) <= ?"
+    return quarantine_expiry.sweep_terminal_quarantine(
+        filesystem.state_db,
+        now_ns=_wall_clock_ns(),
+        retention_seconds=filesystem.terminal_retention_seconds,
+        should_defer=should_defer,
+        chunk_limit=chunk_limit,
     )
 
 
-def _empty_source_delete_eligible_sql() -> str:
-    return (
-        _expired_typed_source_sql() + " AND lifecycle = 'blocked' AND quarantine_disposition = 'unprocessable' "
-        "AND NOT EXISTS (SELECT 1 FROM publication_cohort_member m WHERE m.source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM ready_stage_range r WHERE r.source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM ready_v2_stage_range r WHERE r.source_id = capture_source.source_id)"
-    )
-
-
-def _next_expired_typed_source(connection: sqlite3.Connection, now: int) -> str | None:
-    row = cast(
-        tuple[object] | None,
-        _db_one(
-            connection.execute(
-                "SELECT source_id FROM capture_source WHERE " + _expired_typed_source_sql() + " AND ("
-                "EXISTS (SELECT 1 FROM capture_tail WHERE source_id = capture_source.source_id) OR "
-                "EXISTS (SELECT 1 FROM capture_conflict WHERE source_id = capture_source.source_id) OR "
-                "EXISTS (SELECT 1 FROM capture_evidence WHERE source_id = capture_source.source_id) OR "
-                "(" + _empty_source_delete_eligible_sql() + ")) ORDER BY source_id LIMIT 1",
-                (now, now),
-            )
-        ),
-    )
-    return None if row is None else str(row[0])
-
-
-def _sweep_one_typed_source(
-    connection: sqlite3.Connection, source_id: str, now: int, chunk_limit: int
-) -> tuple[bool, int]:
-    row = cast(
-        tuple[object, object, object, object, object] | None,
-        _db_one(
-            connection.execute(
-                "SELECT retention_deadline, lifecycle, quarantine_disposition, quarantine_opaque, block_reason "
-                "FROM capture_source WHERE source_id = ?",
-                (source_id,),
-            )
-        ),
-    )
-    if row is None or not _typed_retention_expired(row, now):
-        return False, 0
-    try:
-        disposition = QuarantineDisposition(str(row[2]))
-    except ValueError:
-        return False, 0
-    residual = quarantine_transition(disposition, ResidualExpiry())
-    if residual.action is not QuarantineAction.RETIRE:
-        return False, 0
-    remaining = chunk_limit
-    if remaining:
-        remaining -= _delete_typed_evidence_chunks(connection, source_id, now, remaining)
-    if remaining:
-        remaining -= _delete_typed_children(connection, "capture_tail", source_id, now, remaining)
-    if remaining:
-        remaining -= _delete_typed_children(connection, "capture_conflict", source_id, now, remaining)
-    if remaining:
-        remaining -= _delete_typed_evidence_parent(connection, source_id, now, remaining)
-    removed = _delete_expired_typed_source(connection, source_id, now)
-    return removed, chunk_limit - remaining
-
-
-def _delete_typed_children(connection: sqlite3.Connection, table: str, source_id: str, now: int, limit: int) -> int:
-    if limit <= 0:
-        return 0
-    key = "chunk_ordinal" if table == "capture_conflict" else "source_id"
-    eligibility = _expired_typed_source_sql()
-    deleted = connection.execute(
-        f"DELETE FROM {table} WHERE source_id = ? AND {key} IN ("
-        f"SELECT {key} FROM {table} WHERE source_id = ? ORDER BY {key} LIMIT ?) "
-        "AND EXISTS (SELECT 1 FROM capture_source WHERE source_id = ? AND " + eligibility + ")",
-        (source_id, source_id, limit, source_id, now),
-    )
-    return deleted.rowcount
-
-
-def _delete_typed_evidence_chunks(connection: sqlite3.Connection, source_id: str, now: int, limit: int) -> int:
-    if limit <= 0:
-        return 0
-    deleted = connection.execute(
-        "DELETE FROM capture_evidence_chunk WHERE (evidence_id, chunk_ordinal) IN ("
-        "SELECT c.evidence_id, c.chunk_ordinal FROM capture_evidence_chunk c "
-        "JOIN capture_evidence e ON e.evidence_id = c.evidence_id "
-        "WHERE e.source_id = ? ORDER BY c.evidence_id, c.chunk_ordinal LIMIT ?) "
-        "AND EXISTS (SELECT 1 FROM capture_source WHERE source_id = ? AND " + _expired_typed_source_sql() + ")",
-        (source_id, limit, source_id, now),
-    )
-    return deleted.rowcount
-
-
-def _delete_typed_evidence_parent(connection: sqlite3.Connection, source_id: str, now: int, limit: int) -> int:
-    deleted = connection.execute(
-        "DELETE FROM capture_evidence WHERE evidence_id IN ("
-        "SELECT evidence_id FROM capture_evidence WHERE source_id = ? "
-        "AND NOT EXISTS (SELECT 1 FROM capture_evidence_chunk c WHERE c.evidence_id = capture_evidence.evidence_id) "
-        "ORDER BY evidence_id LIMIT ?) "
-        "AND EXISTS (SELECT 1 FROM capture_source WHERE source_id = ? AND " + _expired_typed_source_sql() + ")",
-        (source_id, limit, source_id, now),
-    )
-    return deleted.rowcount
-
-
-def _classify_typed_opaque(
-    filesystem: StagingFilesystem,
-    connection: sqlite3.Connection,
-    source_id: str,
-    row: tuple[object, object, object, object] | None,
-    now: int,
-) -> bool:
-    if row is None or row[3] != 1 or row[2] not in {None, "unclassified"}:
-        return False
-    decision = quarantine_transition(
-        QuarantineDisposition.UNCLASSIFIED,
-        MarkUnprocessable("opaque typed quarantine evidence"),
-    )
-    if decision.action is not QuarantineAction.MARK_UNPROCESSABLE:
-        return False
-    terminal_time = str(now)
-    deadline = str(now + _seconds_to_nanoseconds(filesystem._terminal_retention_seconds))
-    connection.execute(
-        "UPDATE capture_source SET quarantine_disposition = 'unprocessable', "
-        "terminal_reason = 'opaque typed quarantine evidence', terminal_time = ?, "
-        "retention_deadline = ?, certified_prefix_count = NULL, coverage_digest = NULL "
-        "WHERE source_id = ? AND source_type = 'quarantine' "
-        "AND quarantine_disposition IN ('unclassified') "
-        "AND COALESCE(block_reason, '') NOT IN " + _CUSTODY_HOLD_SQL,
-        (terminal_time, deadline, source_id),
-    )
-    return True
-
-
-def _typed_retention_expired(row: tuple[object, object, object, object, object], now: int) -> bool:
-    if (
-        row[0] is None
-        or row[1] not in {"blocked", "covered", "retiring"}
-        or row[2] not in {"published_prefix", "unprocessable"}
-        or row[4] in QUARANTINE_CUSTODY_HOLD_REASONS
-    ):
-        return False
-    try:
-        return now >= int(cast(str, row[0]))
-    except TypeError, ValueError:
-        return False
-
-
-def _classify_standalone_typed_evidence(
-    filesystem: StagingFilesystem,
-    connection: sqlite3.Connection,
-    now: int,
-) -> None:
-    """Give unlinked evidence its own terminal lifecycle and retention clock."""
-    decision = quarantine_transition(
-        QuarantineDisposition.UNCLASSIFIED,
-        MarkUnprocessable("standalone typed quarantine evidence"),
-    )
-    if decision.action is not QuarantineAction.MARK_UNPROCESSABLE:
-        return
-    terminal_time = str(now)
-    deadline = str(now + _seconds_to_nanoseconds(filesystem._terminal_retention_seconds))
-    connection.execute(
-        "UPDATE capture_evidence SET disposition = 'unprocessable', "
-        "terminal_reason = 'standalone typed quarantine evidence', terminal_time = ?, retention_deadline = ? "
-        "WHERE evidence_id = (SELECT evidence_id FROM capture_evidence "
-        "WHERE source_id IS NULL AND disposition = 'unclassified' ORDER BY evidence_id LIMIT 1)",
-        (terminal_time, deadline),
-    )
-
-
-def _sweep_one_expired_standalone(connection: sqlite3.Connection, now: int, limit: int) -> int:
-    row = cast(
-        tuple[object, object] | None,
-        _db_one(
-            connection.execute(
-                "SELECT evidence_id, disposition FROM capture_evidence WHERE source_id IS NULL "
-                "AND disposition IN ('published_prefix','unprocessable') "
-                "AND retention_deadline != '' AND retention_deadline NOT GLOB '*[^0-9]*' "
-                "AND CAST(retention_deadline AS INTEGER) <= ? ORDER BY evidence_id LIMIT 1",
-                (now,),
-            )
-        ),
-    )
-    if row is None:
-        return 0
-    decision = quarantine_transition(QuarantineDisposition(str(row[1])), ResidualExpiry())
-    if decision.action is not QuarantineAction.RETIRE:
-        return 0
-    evidence_id = str(row[0])
-    spent = connection.execute(
-        "DELETE FROM capture_evidence_chunk WHERE evidence_id = ? AND chunk_ordinal IN ("
-        "SELECT chunk_ordinal FROM capture_evidence_chunk WHERE evidence_id = ? ORDER BY chunk_ordinal LIMIT ?) "
-        "AND EXISTS (SELECT 1 FROM capture_evidence WHERE evidence_id = ? AND source_id IS NULL "
-        "AND disposition IN ('published_prefix','unprocessable') AND retention_deadline != '' "
-        "AND retention_deadline NOT GLOB '*[^0-9]*' AND CAST(retention_deadline AS INTEGER) <= ?)",
-        (evidence_id, evidence_id, limit, evidence_id, now),
-    ).rowcount
-    if spent < limit:
-        spent += connection.execute(
-            "DELETE FROM capture_evidence WHERE evidence_id = ? "
-            "AND source_id IS NULL AND disposition IN ('published_prefix','unprocessable') "
-            "AND retention_deadline != '' AND retention_deadline NOT GLOB '*[^0-9]*' "
-            "AND CAST(retention_deadline AS INTEGER) <= ? "
-            "AND NOT EXISTS (SELECT 1 FROM capture_evidence_chunk WHERE evidence_id = ?)",
-            (evidence_id, now, evidence_id),
-        ).rowcount
-    return spent
-
-
-def _delete_expired_typed_source(
-    connection: sqlite3.Connection,
-    source_id: str,
-    now: int,
-) -> bool:
-    deleted = connection.execute(
-        "DELETE FROM capture_source WHERE source_id = ? AND "
-        + _empty_source_delete_eligible_sql()
-        + " AND NOT EXISTS (SELECT 1 FROM capture_tail WHERE source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_conflict WHERE source_id = capture_source.source_id) "
-        "AND NOT EXISTS (SELECT 1 FROM capture_evidence WHERE source_id = ?)",
-        (source_id, now, source_id),
-    )
-    removed = deleted.rowcount == 1
-    if removed:
-        connection.execute(
-            "DELETE FROM state WHERE kind=? AND id=?",
-            (StateKind.PACKET_SUMMARY.value, source_id),
-        )
-    return removed
-
-
-def _quarantine_state(filesystem: StagingFilesystem, source_id: str) -> QuarantineState:
+def quarantine_state(filesystem: StagingFilesystem, source_id: str) -> QuarantineState:
     """Classify one typed quarantine source without mutating its evidence."""
     try:
         with (

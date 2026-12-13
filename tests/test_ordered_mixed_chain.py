@@ -188,7 +188,7 @@ def test_blocked_numbered_frontier_releases_next_sealed_in_physical_order(
 
         with monkeypatch.context() as patch:
             decisions = iter((True, False))
-            patch.setattr(ordered_physical_plan, "_historical_frontier_blocks_payload", lambda *_: next(decisions))
+            patch.setattr(ordered_physical_plan, "historical_frontier_blocks_payload", lambda *_: next(decisions))
             with pytest.raises(ready_bundles.ReadyBundleError, match="frontier changed"):
                 publish_next_ordered_physical(store, root)
         with monkeypatch.context() as patch:

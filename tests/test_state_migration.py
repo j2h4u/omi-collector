@@ -13,7 +13,7 @@ from typing import cast
 import pytest
 
 from omi_collector import state_migration
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_bundles, ready_cohort, ready_ledger, ready_storage, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, DrainCheckpoint, InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -42,9 +42,9 @@ def _layout(tmp_path: Path) -> StorageLayout:
 def _publication_cohort_snapshot(database: StateDB) -> tuple[object, ...]:
     with closing(database.open_connection(read_only=True)) as connection:
         return (
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
         )
 
 
@@ -203,12 +203,12 @@ def test_runtime_rejects_valid_accepted_cohort_with_legacy_digest_before_mutatio
         expected_sha256=current.committed_sha256,
     )
 
-    original_resume = ready_bundles._resume_v2_cohort
+    original_resume = ready_cohort.resume_v2_cohort
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated loss after cohort acceptance")
 
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", interrupt)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", interrupt)
     with pytest.raises(ReadyBundleError, match="simulated loss"):
         finalize_public_audio_v2(
             store,
@@ -216,12 +216,12 @@ def test_runtime_rejects_valid_accepted_cohort_with_legacy_digest_before_mutatio
             ready,
             PublicAudioV2Options(ReadyConfig(target_audio_seconds=0.02), ClockState(), 11, True),
         )
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", original_resume)
-    cohort = ready_bundles._load_active_typed_cohort(store)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", original_resume)
+    cohort = ready_cohort.load_active_typed_cohort(store)
     assert cohort is not None and cohort.lifecycle == "accepted"
 
     wrong_digest = sha256(b"legacy publication config").hexdigest()
-    wrong_cohort_id = ready_bundles._typed_cohort_id(cohort.admissions, cohort.threshold, cohort.frontier, wrong_digest)
+    wrong_cohort_id = ready_cohort.typed_cohort_id(cohort.admissions, cohort.threshold, cohort.frontier, wrong_digest)
     with closing(db.open_connection()) as connection:
         member = cast(tuple[object, ...], connection.execute("SELECT * FROM publication_cohort_member").fetchone())
         connection.execute("DELETE FROM publication_cohort_member WHERE cohort_id=?", (cohort.cohort_id,))
@@ -261,7 +261,7 @@ def test_runtime_rejects_completed_v2_cohort_after_member_cleanup(tmp_path: Path
         connection.execute(
             "INSERT INTO publication_cohort(cohort_id,lifecycle,accepted_permit,drained_threshold,cursor,config_digest) "
             "VALUES (?,'complete',?,1,1,?)",
-            (cohort_id, cohort_id, ready_bundles._v2_config_sha256()),
+            (cohort_id, cohort_id, ready_ledger.v2_config_sha256()),
         )
         connection.commit()
 
@@ -510,12 +510,12 @@ def test_current_runtime_accepts_owned_v2_stage_inventory_and_rejects_unsafe_ent
     )
     layout.publication.root.mkdir(mode=0o2750)
     layout.publication.root.chmod(0o2750)
-    original_materialize = ready_bundles._materialize_v2_stage_with_failure_latch
+    original_materialize = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated loss after stage intent")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="simulated loss"):
         finalize_public_audio_v2(
             store,
@@ -523,9 +523,9 @@ def test_current_runtime_accepts_owned_v2_stage_inventory_and_rejects_unsafe_ent
             layout.publication.root,
             PublicAudioV2Options(ReadyConfig(target_audio_seconds=0.02), ClockState(), 11, True),
         )
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original_materialize)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original_materialize)
     with closing(db.open_connection(read_only=True)) as connection:
-        stage = ready_bundles._sql_one(connection.execute("SELECT owned_path FROM ready_v2_output_stage"))
+        stage = ready_storage.sql_one(connection.execute("SELECT owned_path FROM ready_v2_output_stage"))
         assert stage is not None and isinstance(stage[0], str)
         stage_path = Path(stage[0])
     stage_path.mkdir()

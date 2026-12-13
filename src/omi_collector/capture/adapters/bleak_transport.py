@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
@@ -16,7 +16,6 @@ from uuid import UUID
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakDeviceNotFoundError, BleakError
-from dbus_fast import Message, MessageType, Variant
 
 from ...config import DEFAULT_CONFIG
 from ..application.ble_scan_health import ScanRadioActivity
@@ -45,14 +44,12 @@ from ..application.ring_transport import (
 )
 from ..domain.ring_protocol import CMD_ADVANCE, CMD_INFO, CMD_READ, CMD_STOP, RingStatus, parse_status
 from .ble_link_observability import BleLinkObserver, TerminalCallback, close_observer
+from .bluez_att_mtu import read_bluez_att_mtu
 from .debug_logging import debug_event, debug_exception
 
 Device = str | BLEDevice
 DeviceSelector = Callable[[], Device | Awaitable[Device]]
 DisconnectCallback = Callable[[object], None]
-_MIN_ATT_MTU = 23
-_MAX_ATT_MTU = 517
-_MAX_DBUS_ERROR_NAME_CHARS = 128
 
 
 class PresenceScannerLike(Protocol):
@@ -598,8 +595,6 @@ class BleakRingTransport:
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - observer is diagnostic-only
-            from .debug_logging import debug_exception
-
             debug_exception("ble_link_observer_factory_failed", error, logger=self._debug_logger)
 
     async def _close_link_observer(self) -> None:
@@ -624,7 +619,7 @@ class BleakRingTransport:
             raise RingTransportDisconnectedError("Omi disconnected during ring preflight settle")
 
     async def _observe_att_mtu(self, client: BleakClientLike, characteristics: RingCharacteristics) -> int | None:
-        att_mtu = await _read_bluez_att_mtu(
+        att_mtu = await read_bluez_att_mtu(
             client,
             characteristics.control,
             self._debug_logger,
@@ -763,109 +758,6 @@ def _cleanup_unavailable(
     if isinstance(error, RingTransportDisconnectedError):
         return error
     return _unavailable(operation, error)
-
-
-class _BlueZBus(Protocol):
-    async def call(self, message: Message) -> object:
-        """Send one low-level D-Bus message and return its reply."""
-
-
-def _att_mtu_query_seam(
-    client: BleakClientLike, characteristic: object, logger: logging.Logger | None
-) -> tuple[_BlueZBus, str] | None:
-    try:
-        backend = cast(object | None, getattr(cast(object, client), "_backend", None))
-        bus = cast(_BlueZBus | None, getattr(backend, "_bus", None))
-        obj = cast(object | None, getattr(cast(object, characteristic), "obj", None))
-        if bus is None:
-            raise LookupError("BlueZ D-Bus bus is unavailable")
-        if isinstance(obj, (str, bytes, bytearray)) or not isinstance(obj, Sequence) or not obj:
-            raise TypeError("BlueZ characteristic object is malformed")
-        path = cast(Sequence[object], obj)[0]
-        if not isinstance(path, str) or not path:
-            raise TypeError("BlueZ characteristic object path is malformed")
-    except Exception:  # noqa: BLE001 - a diagnostic seam must never affect collection
-        _att_mtu_query_failure("missing_private_seam", logger)
-        return None
-    return bus, path
-
-
-def _att_mtu_query_failure(reason: str, logger: logging.Logger | None, *, error_name: str | None = None) -> None:
-    if error_name is None:
-        debug_event("ble_gatt_att_mtu_query_failed", logger=logger, reason=reason)
-    else:
-        debug_event("ble_gatt_att_mtu_query_failed", logger=logger, reason=reason, error_name=error_name)
-
-
-def _sanitized_dbus_error_name(reply: object) -> str:
-    error_name = getattr(reply, "error_name", None)
-    if not isinstance(error_name, str) or not error_name or len(error_name) > _MAX_DBUS_ERROR_NAME_CHARS:
-        return "<invalid>"
-    if any(not (character.isalnum() or character in "._") for character in error_name):
-        return "<invalid>"
-    return error_name
-
-
-def _decode_bluez_att_mtu_reply(reply: object, logger: logging.Logger | None) -> int | None:
-    mtu_result: int | None = None
-    reply_type = getattr(reply, "message_type", None)
-    if reply_type == MessageType.ERROR:
-        _att_mtu_query_failure("dbus_error_reply", logger, error_name=_sanitized_dbus_error_name(reply))
-    elif reply_type != MessageType.METHOD_RETURN:
-        _att_mtu_query_failure("malformed_reply_type", logger)
-    elif getattr(reply, "signature", None) != "v":
-        _att_mtu_query_failure("malformed_reply_signature", logger)
-    else:
-        body = getattr(reply, "body", None)
-        if not isinstance(body, list) or len(cast(list[object], body)) != 1 or not isinstance(body[0], Variant):
-            _att_mtu_query_failure("malformed_reply_body", logger)
-        else:
-            value = body[0]
-            if value.signature != "q":
-                _att_mtu_query_failure("malformed_mtu_variant", logger)
-            else:
-                mtu = cast(object, value.value)
-                if isinstance(mtu, int) and not isinstance(mtu, bool) and _MIN_ATT_MTU <= mtu <= _MAX_ATT_MTU:
-                    mtu_result = mtu
-                else:
-                    _att_mtu_query_failure("invalid_mtu_value", logger)
-    return mtu_result
-
-
-async def _read_bluez_att_mtu(
-    client: BleakClientLike,
-    characteristic: object,
-    logger: logging.Logger | None,
-    *,
-    timeout_seconds: float,
-) -> int | None:
-    """Passively read the negotiated ATT MTU from BlueZ's live D-Bus property."""
-    seam = _att_mtu_query_seam(client, characteristic, logger)
-    if seam is None:
-        return None
-    bus, path = seam
-
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            reply = await bus.call(
-                Message(
-                    destination="org.bluez",
-                    path=path,
-                    interface="org.freedesktop.DBus.Properties",
-                    member="Get",
-                    signature="ss",
-                    body=["org.bluez.GattCharacteristic1", "MTU"],
-                )
-            )
-    except asyncio.CancelledError:
-        raise
-    except TimeoutError:
-        _att_mtu_query_failure("timeout", logger)
-        return None
-    except Exception:  # noqa: BLE001 - telemetry must not affect collection
-        _att_mtu_query_failure("call_failed", logger)
-        return None
-    return _decode_bluez_att_mtu_reply(reply, logger)
 
 
 async def _disconnect_after_cancellation(

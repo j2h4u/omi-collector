@@ -9,7 +9,7 @@ from typing import NoReturn, TypedDict, Unpack
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_admission, ready_custody, ready_ledger
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_RECORD_SIZE,
@@ -23,9 +23,9 @@ from omi_collector.capture.adapters.ready_bundles import (
     ReadyOutcome,
     ReadyOutcomeState,
     SqlitePublicationSource,
-    _valid_publication_dates,
     finalize_public_audio_v2,
 )
+from omi_collector.capture.adapters.ready_ledger import valid_publication_dates
 from omi_collector.capture.domain.clock_state import ClockState
 from omi_collector.config import ReadyConfig
 
@@ -270,19 +270,19 @@ def test_cached_old_sources_and_new_threshold_crossing_read_each_for_its_role(
     normalization_reads: list[str] = []
     precomputed_sources: list[str] = []
     read_record_page = store.read_record_page
-    normalize = ready_bundles._normalize_typed_admissions
+    normalize = ready_admission.normalize_typed_admissions
 
     def tracked_page(source_id: str, after_ordinal: int = -1, limit: int = 128) -> tuple[CaptureRecord, ...]:
         reads.append(source_id)
         return read_record_page(source_id, after_ordinal, limit)
 
     def tracked_normalize(
-        admissions: tuple[ready_bundles._TypedAdmission, ...],
+        admissions: tuple[ready_admission.TypedAdmission, ...],
         page_limit: int,
-        custody: ready_bundles._TypedReadyCustody | None = None,
-        precomputed: tuple[ready_bundles._TypedSlice, ...] = (),
-        frontier: ready_bundles._V2Frontier | None = None,
-    ) -> tuple[ready_bundles._TypedSlice, ...]:
+        custody: ready_custody.TypedReadyCustody | None = None,
+        precomputed: tuple[ready_admission.TypedSlice, ...] = (),
+        frontier: ready_ledger.V2Frontier | None = None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
         precomputed_sources.extend(item.admission.snapshot.source_id for item in precomputed)
         if not precomputed:
             return normalize(admissions, page_limit, custody, precomputed, frontier)
@@ -293,7 +293,7 @@ def test_cached_old_sources_and_new_threshold_crossing_read_each_for_its_role(
         return result
 
     monkeypatch.setattr(store, "read_record_page", tracked_page)
-    monkeypatch.setattr(ready_bundles, "_normalize_typed_admissions", tracked_normalize)
+    monkeypatch.setattr(ready_admission, "normalize_typed_admissions", tracked_normalize)
     third = _source(store, "d" * 32, 30, (_two_packet_record(102, 3),))
     published = _finalize(
         store,
@@ -356,15 +356,15 @@ def test_threshold_crossing_reuses_preflight_slice_for_full_normalization(
         page_reads.append(source_id)
         return read_record_page(source_id, after_ordinal, limit)
 
-    normalize = ready_bundles._normalize_typed_admissions
+    normalize = ready_admission.normalize_typed_admissions
 
     def tracked_normalize(
-        admissions: tuple[ready_bundles._TypedAdmission, ...],
+        admissions: tuple[ready_admission.TypedAdmission, ...],
         page_limit: int,
-        custody: ready_bundles._TypedReadyCustody | None = None,
-        precomputed: tuple[ready_bundles._TypedSlice, ...] = (),
-        frontier: ready_bundles._V2Frontier | None = None,
-    ) -> tuple[ready_bundles._TypedSlice, ...]:
+        custody: ready_custody.TypedReadyCustody | None = None,
+        precomputed: tuple[ready_admission.TypedSlice, ...] = (),
+        frontier: ready_ledger.V2Frontier | None = None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
         precomputed_sources.extend(item.admission.snapshot.source_id for item in precomputed)
         page_reads.clear()
         result = normalize(admissions, page_limit, custody, precomputed, frontier)
@@ -372,7 +372,7 @@ def test_threshold_crossing_reuses_preflight_slice_for_full_normalization(
         return result
 
     monkeypatch.setattr(store, "read_record_page", tracked_page)
-    monkeypatch.setattr(ready_bundles, "_normalize_typed_admissions", tracked_normalize)
+    monkeypatch.setattr(ready_admission, "normalize_typed_admissions", tracked_normalize)
     outcome = _finalize(
         store,
         (source,),
@@ -442,4 +442,4 @@ def test_busy_packet_summary_write_keeps_subthreshold_source_retryable(
     ],
 )
 def test_ledger_rejects_malformed_or_partial_publication_dates(changes: dict[str, object]) -> None:
-    assert not _valid_publication_dates(changes)
+    assert not valid_publication_dates(changes)

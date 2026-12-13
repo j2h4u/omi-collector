@@ -1,50 +1,35 @@
 """Physical-session lifecycle for opportunistic capture.
 
 This module owns the connection boundary: context entry/exit, bounded INFO
-recovery, telemetry, retry classification, activity reporting, and the
-presence/direct retry loops. Batch admission and durability decisions stay in
-``opportunistic_sync`` and are supplied as a small callback bundle.
+recovery, telemetry, and the presence/direct retry loops. Batch admission and
+durability decisions stay in ``opportunistic_sync`` and are supplied as a small
+callback bundle. Pure retry/error/policy calculations live in
+``session_policy`` and shared bounded-async/reporting primitives live in
+``session_reporting``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import inspect
-import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, suppress
-from dataclasses import KW_ONLY, dataclass
-from typing import Literal, Protocol, cast
+from dataclasses import dataclass
+from typing import Literal, cast
 
-from ...config import DEFAULT_CONFIG, CollectorConfig, RetryConfig
-from ..domain.ring_protocol import RECORD_SIZE, STATUS_STORAGE_NOT_READY, RingInfo, RingStatus, encode_stop_command
+from ..domain.ring_protocol import STATUS_STORAGE_NOT_READY, RingInfo, RingStatus, encode_stop_command
 from . import collector
-from .error_chain import error_chain_message
 from .operational_telemetry import (
-    OperationalEmitter,
     TelemetryClock,
     collect_battery_observation,
     collect_operational_telemetry,
 )
-from .owned_work import invoke_owned, join_owned, joined_to_thread
-from .ports import CaptureRuntimePort, ClockStatePort, PublicDrainPort, StorageLeaseFactory
-from .presence import PresenceEnd, PresencePolicy, PresenceWake
+from .owned_work import invoke_owned, joined_to_thread
+from .ports import CaptureRuntimePort
+from .presence import PresenceEnd, PresenceWake
 from .presence_machine import AttemptOutcome, CandidateUnavailable, CleanDrain, ConnectedInterruption, NotConnected
-from .quality_metrics import (
-    AdvertisementMetric,
-    ClockCorrectionMetric,
-    QualityMetricsPort,
-    SessionQuality,
-    TransferSessionMetric,
-    utc_timestamp,
-)
-from .ring_transport import (
-    CandidateUnavailableError,
-    NotificationOverflowError,
-    RingSession,
-    RingTransportDisconnectedError,
-    RingTransportUnavailableError,
-)
+from .quality_metrics import SessionQuality, utc_timestamp
+from .ring_transport import CandidateUnavailableError, RingSession
 from .session_machine import (
     CancellationObserved,
     CheckpointResolved,
@@ -70,8 +55,46 @@ from .session_machine import (
 from .session_machine import (
     transition as transition_session,
 )
-from .stop_intent import StopIntent
-from .storage_fault import FatalInternalAudioStorageError, TransientInternalAudioStorageError
+from .session_policy import (
+    ActivityCallback,
+    ActivityEvent,
+    ConnectedStep,
+    InfoReader,
+    OpportunisticOptions,
+    OpportunisticSyncError,
+    PresenceSchedulerPort,
+    RetryPolicy,
+    SessionPhase,
+    SessionPhaseState,
+    SessionProvider,
+    StorageNotReadySessionError,
+    retryable_for_runtime,
+    sanitize_error_message,
+    session_error_cause,
+    session_retry_outcome,
+    storage_not_ready_ack,
+    storage_not_ready_delay,
+    validate_policy,
+    validate_presence_policy,
+    visit_recovery_end,
+    wake_is_fresh,
+)
+from .session_reporting import (
+    SessionTerminalOutcome,
+    bounded,
+    cancel_task,
+    exit_context,
+    quality_aware_operational_emitter,
+    record_advertisement_quality,
+    record_session_quality,
+    remaining_budget,
+    report_activity,
+    report_cooldown_started,
+    report_finalization_error,
+    report_session_error,
+    sleep,
+)
+from .storage_fault import FatalInternalAudioStorageError
 from .visit_machine import (
     AttemptGranted,
     CloseFailed,
@@ -102,95 +125,6 @@ from .visit_machine import (
     CandidateUnavailable as MachineCandidateUnavailable,
 )
 from .visit_machine import RecoveryDisposition as VisitRecoveryDisposition
-
-
-class OpportunisticSyncError(RuntimeError):
-    """Base error for a fatal opportunistic collection mismatch."""
-
-
-class StorageNotReadySessionError(OpportunisticSyncError):
-    """The session exhausted bounded recovery for a remounting storage device."""
-
-
-type SessionProvider = Callable[[object | None], AbstractAsyncContextManager[RingSession]]
-type ActivityCallback = Callable[["ActivityEvent"], object]
-type SessionPhase = Literal["connect", "preflight", "info", "telemetry", "read/reconcile", "advance", "teardown"]
-type InfoReader = Callable[[RingSession], Awaitable[RingInfo]]
-type ConnectedStep = Callable[
-    [RingSession, RingInfo | None, InfoReader, "SessionPhaseState"], Awaitable[tuple[str | None, RingInfo | None]]
-]
-
-
-class PresenceSchedulerPort(Protocol):
-    """The lifecycle's narrow ownership boundary for one issued permit."""
-
-    @property
-    def policy(self) -> PresencePolicy: ...
-
-    @property
-    def drained_cooldown_remaining_seconds(self) -> float: ...
-
-    async def wait_for_attempt(self) -> PresenceWake | PresenceEnd: ...
-
-    async def attempt_finished(self, outcome: AttemptOutcome) -> PresenceEnd | None: ...
-
-    def resume_interrupted_visit(self) -> None: ...
-
-    async def close(self) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class RetryPolicy:
-    """Bounded per-operation timings, never a global presence deadline."""
-
-    backoff: tuple[float, ...] = DEFAULT_CONFIG.retry.rapid_backoff
-    batch_records: int = DEFAULT_CONFIG.memory.arena_max_bytes // RECORD_SIZE
-    stop_after_drained: bool = False
-    _: KW_ONLY
-    drain_cooldown_seconds: float = DEFAULT_CONFIG.presence.drain_cooldown_seconds
-    arena_max_bytes: int = DEFAULT_CONFIG.memory.arena_max_bytes
-    advance_enabled: bool = True
-
-    def delay_for(self, retry_number: int) -> float:
-        if not self.backoff:
-            return 0.0
-        return self.backoff[min(retry_number, len(self.backoff) - 1)]
-
-
-@dataclass(frozen=True, slots=True)
-class OpportunisticOptions:
-    timeouts: collector.TransferTimeouts
-    policy: RetryPolicy = RetryPolicy()
-    progress: collector.ProgressCallback | None = None
-    activity: ActivityCallback | None = None
-    operational: OperationalEmitter | None = None
-    host_time: Callable[[], float] = time.time
-    clock: Callable[[], float] = time.monotonic
-    sleep: Callable[[float], object] = asyncio.sleep
-    presence: PresenceSchedulerPort | None = None
-    quality_metrics: QualityMetricsPort | None = None
-    clock_state_store: ClockStatePort | None = None
-    clock_lease: StorageLeaseFactory | None = None
-    session_guard: Callable[[], AbstractAsyncContextManager[object]] | None = None
-    phy_policy: str = "auto"
-    config: CollectorConfig = DEFAULT_CONFIG
-    stop_intent: StopIntent | None = None
-    public_drain: PublicDrainPort | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ActivityEvent:
-    """Low-volume lifecycle signal for operators; READ speed is a ProgressEvent."""
-
-    state: str
-    retry_seconds: float | None = None
-    phase: SessionPhase | None = None
-    error_type: str | None = None
-    error_message: str | None = None
-    reason: str | None = None
-    duration_seconds: float | None = None
-    next_attempt_in_seconds: float | None = None
-    lock_context: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,12 +169,6 @@ class _SessionExecution:
     primary: BaseException | None = None
     outcome: str | None = None
     teardown_error: bool = False
-
-
-@dataclass(slots=True)
-class SessionPhaseState:
-    value: SessionPhase
-    quality: SessionQuality | None = None
 
 
 class SessionLifecycle:
@@ -361,12 +289,12 @@ class SessionLifecycle:
             presence.resume_interrupted_visit()
         end = await self._submit_presence_outcome(command.previous_outcome, presence)
         if end is not None:
-            return _visit_recovery_end(end)
+            return visit_recovery_end(end)
         if command.previous_outcome is not None:
             await report_activity(self.run.options.activity, "away")
         wake = await self.run.callbacks.wait_presence_attempt()
         if isinstance(wake, PresenceEnd):
-            return _visit_recovery_end(wake)
+            return visit_recovery_end(wake)
         self._pending_wake = wake
         return AttemptGranted()
 
@@ -427,7 +355,7 @@ class SessionLifecycle:
         advertisement = wake.advertisement_rssi_dbm if isinstance(wake, PresenceWake) else None
         if with_presence and (
             wake is None
-            or not _wake_is_fresh(
+            or not wake_is_fresh(
                 wake,
                 await joined_to_thread(self.run.options.clock),
                 self.run.options.config.presence.arrival_max_gap_seconds,
@@ -494,7 +422,7 @@ class SessionLifecycle:
             await report_session_error(self.run.options.activity, "connect", error, self.run.runtime)
             if isinstance(error, CandidateUnavailableError):
                 return None, "candidate_unavailable"
-            if not _retryable_for_runtime(error, self.run.runtime):
+            if not retryable_for_runtime(error, self.run.runtime):
                 await report_activity(self.run.options.activity, "fatal")
                 raise
             return None, "retry"
@@ -508,7 +436,7 @@ class SessionLifecycle:
         quality = SessionQuality(advertisement_rssi_dbm, self.run.options.phy_policy)
         phase = SessionPhaseState("connect", quality)
         self._storage_not_ready_responses = 0
-        await self._record_advertisement_quality(quality)
+        await record_advertisement_quality(self.run.options, self.run.runtime, quality)
         try:
             guard = self.run.options.session_guard
             if guard is None:
@@ -540,7 +468,12 @@ class SessionLifecycle:
             raise
         finally:
             try:
-                await self._record_session_quality(quality, execution.outcome, execution.teardown_error, terminal_error)
+                await record_session_quality(
+                    self.run.options,
+                    self.run.runtime,
+                    quality,
+                    SessionTerminalOutcome(execution.outcome, execution.teardown_error, terminal_error),
+                )
             except BaseException:
                 if isinstance(terminal_error, FatalInternalAudioStorageError):
                     raise terminal_error from terminal_error.__cause__
@@ -618,7 +551,7 @@ class SessionLifecycle:
         self, error: Exception, execution: _SessionExecution, phase: SessionPhaseState
     ) -> None:
         try:
-            if _storage_not_ready_ack(error) is not None:
+            if storage_not_ready_ack(error) is not None:
                 await self._record_storage_unavailable()
             execution.outcome = await recoverable_session_outcome(
                 execution.session, phase.value, error, self.run.options, self.run.runtime
@@ -665,73 +598,6 @@ class SessionLifecycle:
                 await self._refresh_battery(session, current, phase)
             machine = transition_session(machine, ReadResolved(cast(Literal["drained", "collected"], outcome)))
             return outcome, machine
-
-    async def _record_advertisement_quality(self, quality: SessionQuality) -> None:
-        """Persist scanner evidence immediately without delaying connection setup."""
-        metrics = self.run.options.quality_metrics
-        if metrics is None or quality.advertisement_rssi_dbm is None:
-            return
-        try:
-            await joined_to_thread(
-                metrics.record_advertisement,
-                AdvertisementMetric(
-                    utc_timestamp(await joined_to_thread(self.run.options.host_time)),
-                    quality.session_id,
-                    quality.advertisement_rssi_dbm,
-                    metrics.release_version,
-                    metrics.source_revision,
-                    quality.phy_policy,
-                ),
-            )
-        except FatalInternalAudioStorageError:
-            raise
-        except Exception as metrics_error:  # noqa: BLE001 - metrics cannot stop audio capture
-            await invoke_owned(
-                self.run.runtime.debug_exception,
-                "quality_metrics_write_error",
-                metrics_error,
-                event_type="advertisement_observation",
-            )
-
-    async def _record_session_quality(
-        self,
-        quality: SessionQuality,
-        outcome: str | None,
-        teardown_error: bool,
-        error: BaseException | None,
-    ) -> None:
-        """Metrics are auxiliary evidence and must never alter capture control flow."""
-        metrics = self.run.options.quality_metrics
-        if metrics is None or not quality.attempted_read:
-            return
-        termination_class, terminal_outcome = _quality_terminal(outcome, teardown_error, error, self.run.runtime)
-        try:
-            metric = TransferSessionMetric(
-                utc_timestamp(await joined_to_thread(self.run.options.host_time)),
-                quality.session_id,
-                terminal_outcome,
-                termination_class,
-                quality.active_read_elapsed_ms,
-                quality.requested_record_count,
-                quality.received_raw_bytes,
-                quality.submitted_raw_bytes,
-                quality.written_raw_bytes,
-                metrics.release_version,  # type: ignore[attr-defined]
-                metrics.source_revision,  # type: ignore[attr-defined]
-                quality.firmware_version,
-                quality.phy_policy,
-                quality.advertisement_rssi_dbm,
-            )
-            await joined_to_thread(metrics.record_transfer_session, metric)
-        except FatalInternalAudioStorageError:
-            raise
-        except Exception as metrics_error:  # noqa: BLE001 - metrics cannot stop audio capture
-            await invoke_owned(
-                self.run.runtime.debug_exception,
-                "quality_metrics_write_error",
-                metrics_error,
-                event_type="transfer_session",
-            )
 
     async def _info(self, session: RingSession) -> RingInfo:
         while True:
@@ -810,7 +676,7 @@ class SessionLifecycle:
         if options.stop_intent is not None:
             options.stop_intent.check()
         phase.value = "telemetry"
-        emitter = _quality_aware_operational_emitter(
+        emitter = quality_aware_operational_emitter(
             options.operational or (lambda _event: None), phase.quality, options.quality_metrics, options.host_time
         )
         status: object | None = None
@@ -863,7 +729,7 @@ class SessionLifecycle:
         options = self.run.options
         if options.operational is None and self.run.callbacks.observe_public_battery is None:
             return
-        emitter = _quality_aware_operational_emitter(
+        emitter = quality_aware_operational_emitter(
             options.operational or (lambda _event: None), phase.quality, options.quality_metrics, options.host_time
         )
         try:
@@ -903,85 +769,6 @@ class SessionLifecycle:
             callback(percent, utc_timestamp(self.run.options.host_time()))
 
 
-def _quality_aware_operational_emitter(
-    emitter: OperationalEmitter,
-    quality: SessionQuality | None,
-    metrics: QualityMetricsPort | None = None,
-    host_time: Callable[[], float] = time.time,
-) -> OperationalEmitter:
-    """Copy only the already-collected firmware dimension into session evidence."""
-
-    def emit(event: Mapping[str, object]) -> object:
-        emitted_event: Mapping[str, object] = event
-        if quality is not None and event.get("event") == "pendant_observation":
-            firmware = event.get("firmware")
-            if isinstance(firmware, str):
-                quality.firmware_version = firmware
-            elif quality.firmware_version is not None:
-                emitted_event = {**event, "firmware": quality.firmware_version}
-        if quality is not None and metrics is not None:
-            _record_clock_correction(emitted_event, quality, metrics, host_time)
-        return emitter(emitted_event)
-
-    return emit
-
-
-def _record_clock_correction(
-    event: Mapping[str, object],
-    quality: SessionQuality,
-    metrics: QualityMetricsPort,
-    host_time: Callable[[], float],
-) -> None:
-    drift = event.get("drift_seconds")
-    target = event.get("target_epoch")
-    boundary_min = event.get("boundary_sequence_min")
-    boundary_max = event.get("boundary_sequence_max")
-    if not (
-        event.get("event") == "pendant_clock_sync"
-        and event.get("outcome") == "verified"
-        and isinstance(drift, float)
-        and isinstance(target, int)
-        and isinstance(boundary_min, int)
-        and isinstance(boundary_max, int)
-    ):
-        return
-    try:
-        metrics.record_clock_correction(
-            ClockCorrectionMetric(
-                utc_timestamp(host_time()),
-                quality.session_id,
-                drift,
-                target,
-                boundary_min,
-                boundary_max,
-                metrics.release_version,
-                metrics.source_revision,
-                quality.firmware_version,
-            )
-        )
-    except FatalInternalAudioStorageError:
-        raise
-    except Exception:  # noqa: BLE001 - metrics cannot stop audio capture
-        return
-
-
-def _quality_terminal(
-    outcome: str | None,
-    teardown_error: bool,
-    error: BaseException | None,
-    runtime: CaptureRuntimePort,
-) -> tuple[str, str]:
-    if isinstance(error, asyncio.CancelledError):
-        return "cancelled", "cancelled"
-    if error is not None:
-        return ("retryable_error" if _retryable_for_runtime(error, runtime) else "fatal_error"), "failed"
-    if teardown_error:
-        return "teardown_interrupted", "connected_interrupted"
-    if outcome in {"drained", "collected"}:
-        return "completed", outcome
-    return "retryable_error", outcome or "interrupted"
-
-
 async def recoverable_session_outcome(
     session: RingSession | None,
     phase: SessionPhase,
@@ -1019,7 +806,7 @@ async def teardown_was_interrupted(  # noqa: PLR0913 - close receipt belongs at 
         raise
     except BaseException as error:
         await report_session_error(activity, "teardown", error, runtime)
-        if _retryable_for_runtime(error, runtime):
+        if retryable_for_runtime(error, runtime):
             return True
         if primary is None:
             await report_activity(activity, "fatal")
@@ -1039,261 +826,39 @@ async def stop_after_interruption(session: RingSession, timeout: float) -> None:
         await bounded(session.write_control(encode_stop_command()), timeout)
 
 
-def session_retry_outcome(
-    error: BaseException,
-    connected: bool,
-    *,
-    is_device_busy: Callable[[BaseException], bool] | None = None,
-) -> str | None:
-    if not _retryable(error, is_device_busy=is_device_busy):
-        return None
-    if isinstance(error, CandidateUnavailableError):
-        return "candidate_unavailable"
-    return "connected_interrupted" if connected else "retry"
-
-
-def _visit_recovery_end(end: PresenceEnd) -> RecoveryEnded:
-    if end.reason not in {"absence", "recovery_exhausted"}:
-        raise ValueError(f"unknown presence end reason: {end.reason}")
-    return RecoveryEnded(cast(Literal["absence", "recovery_exhausted"], end.reason))
-
-
-def _wake_is_fresh(wake: PresenceWake, now: float, max_gap: float) -> bool:
-    return wake.observed_at is not None and now < wake.observed_at + max_gap
-
-
-def _retryable_for_runtime(error: BaseException, runtime: CaptureRuntimePort) -> bool:
-    return _retryable(error, is_device_busy=runtime.is_device_busy_error)
-
-
-def _storage_not_ready_ack(error: BaseException) -> collector.RingAcknowledgementError | None:
-    while True:
-        if isinstance(error, collector.RingAcknowledgementError):
-            return error if error.status == STATUS_STORAGE_NOT_READY else None
-        if not isinstance(
-            error,
-            (collector.TransferInterruptedError, collector.AdvanceUncertainError, StorageNotReadySessionError),
-        ):
-            return None
-        cause = error.__cause__
-        if cause is None:
-            return None
-        error = cause
-
-
-def _retryable(
-    error: BaseException,
-    *,
-    is_device_busy: Callable[[BaseException], bool] | None = None,
-) -> bool:
-    if is_device_busy is not None and is_device_busy(error):
-        return True
-    if isinstance(error, collector.RingAcknowledgementError):
-        return error.status == STATUS_STORAGE_NOT_READY
-    if isinstance(error, collector.TransferInterruptedError) and error.__cause__ is not None:
-        return _retryable(error.__cause__, is_device_busy=is_device_busy)
-    return isinstance(
-        error,
-        (
-            collector.CollectorTimeoutError,
-            collector.FramingRecoveryDeferredError,
-            collector.AdvanceUncertainError,
-            StorageNotReadySessionError,
-            NotificationOverflowError,
-            RingTransportDisconnectedError,
-            RingTransportUnavailableError,
-            TransientInternalAudioStorageError,
-            TimeoutError,
-        ),
-    )
-
-
-def storage_not_ready_delay(retry_number: int, retry_config: RetryConfig = DEFAULT_CONFIG.retry) -> float:
-    backoff = retry_config.storage_not_ready_backoff
-    return backoff[min(retry_number, len(backoff) - 1)]
-
-
-async def bounded[T](awaitable: Awaitable[T], timeout: float) -> T:
-    if timeout <= 0:
-        raise ValueError("transfer timeouts must be positive")
-    task = asyncio.ensure_future(awaitable)
-    try:
-        done, _ = await asyncio.wait({task}, timeout=timeout)
-    except asyncio.CancelledError:
-        await cancel_task(task)
-        raise
-    if not done:
-        await cancel_task(task)
-        raise collector.CollectorTimeoutError("opportunistic operation timed out")
-    return task.result()
-
-
-async def exit_context(
-    context: AbstractAsyncContextManager[RingSession],
-    primary: BaseException | None,
-    timeout: float,
-    secondary: list[BaseException] | None = None,
-) -> None:
-    try:
-        await bounded(
-            context.__aexit__(
-                type(primary) if primary is not None else None,
-                primary,
-                primary.__traceback__ if primary is not None else None,
-            ),
-            timeout,
-        )
-    except asyncio.CancelledError:
-        raise
-    except BaseException as error:
-        if primary is None:
-            raise
-        if secondary is not None:
-            secondary.append(error)
-
-
-async def cancel_task[T](task: asyncio.Future[T]) -> None:
-    task.cancel()
-    await join_owned(asyncio.gather(task, return_exceptions=True))
-
-
-async def report_activity(
-    callback: ActivityCallback | None,
-    state: str,
-    retry_seconds: float | None = None,
-    *,
-    event: ActivityEvent | None = None,
-) -> None:
-    if callback is None:
-        return
-    await invoke_owned(callback, event or ActivityEvent(state, retry_seconds))
-
-
-async def report_cooldown_started(
-    callback: ActivityCallback | None, duration_seconds: float, next_attempt_in_seconds: float
-) -> None:
-    await report_activity(
-        callback,
-        "cooldown_started",
-        event=ActivityEvent(
-            "cooldown_started",
-            reason="clean_drain",
-            duration_seconds=duration_seconds,
-            next_attempt_in_seconds=next_attempt_in_seconds,
-        ),
-    )
-
-
-async def report_session_error(
-    callback: ActivityCallback | None,
-    phase: SessionPhase,
-    error: BaseException,
-    runtime: CaptureRuntimePort,
-) -> None:
-    await invoke_owned(runtime.debug_exception, "session_error", error, phase=phase)
-    cause = session_error_cause(error)
-    lock_context = _lock_context(cause)
-    await report_activity(
-        callback,
-        "session_error",
-        event=ActivityEvent(
-            "session_error",
-            phase=phase,
-            error_type=type(cause).__name__,
-            error_message=sanitize_error_message(cause),
-            lock_context=lock_context,
-        ),
-    )
-
-
-async def report_finalization_error(
-    callback: ActivityCallback | None,
-    operation: Literal["checkpoint", "close"],
-    error: BaseException,
-    runtime: CaptureRuntimePort,
-) -> None:
-    """Report teardown failures without allowing observability to skip close."""
-    await invoke_owned(
-        runtime.debug_exception, f"writer_{operation}_error", error, operation=operation, phase="teardown"
-    )
-    try:
-        await report_activity(
-            callback,
-            f"writer_{operation}_error",
-            event=ActivityEvent(
-                f"writer_{operation}_error",
-                phase="teardown",
-                error_type=type(error).__name__,
-                error_message=sanitize_error_message(error),
-            ),
-        )
-    except Exception:  # noqa: BLE001 - a failing observer must not retain a writer lease
-        return
-
-
-def session_error_cause(error: BaseException) -> BaseException:
-    cause = error
-    while isinstance(cause, collector.TransferInterruptedError) and cause.__cause__ is not None:
-        cause = cause.__cause__
-    return cause
-
-
-def _lock_context(error: BaseException) -> Mapping[str, object] | None:
-    value = getattr(error, "lock_context", None)
-    serializer = getattr(value, "as_dict", None)
-    if not callable(serializer):
-        return None
-    result = cast(Callable[[], object], serializer)()
-    return cast(Mapping[str, object], result) if isinstance(result, Mapping) else None
-
-
-def sanitize_error_message(error: BaseException) -> str:
-    if isinstance(error, collector.CollectorTimeoutError):
-        return "operation timed out"
-    if isinstance(error, collector.AdvanceUncertainError):
-        return "advance acknowledgement uncertain"
-    if isinstance(error, NotificationOverflowError):
-        return "notification queue overflow"
-    if isinstance(error, (RingTransportDisconnectedError, RingTransportUnavailableError)):
-        return error_chain_message(error)
-    return "session operation failed"
-
-
-def remaining_budget(deadline: float) -> float:
-    return max(0.0, deadline - asyncio.get_running_loop().time())
-
-
-async def sleep(sleep_fn: Callable[[float], object], delay: float) -> None:
-    result = sleep_fn(delay)
-    if inspect.isawaitable(result):
-        await result
-
-
-def validate_policy(
-    policy: RetryPolicy, max_drain_cooldown_seconds: float = DEFAULT_CONFIG.presence.max_drain_cooldown_seconds
-) -> None:
-    if (
-        not policy.backoff
-        or policy.drain_cooldown_seconds <= 0
-        or policy.drain_cooldown_seconds > max_drain_cooldown_seconds
-    ):
-        raise ValueError("opportunistic recovery policy values must be positive")
-    if (
-        policy.batch_records <= 0
-        or policy.arena_max_bytes <= 0
-        or policy.batch_records > policy.arena_max_bytes // RECORD_SIZE
-    ):
-        raise ValueError("opportunistic recovery policy values must be positive")
-    if not isinstance(policy.advance_enabled, bool) or any(delay <= 0 for delay in policy.backoff):
-        raise ValueError("opportunistic recovery policy values must be positive")
-
-
-def validate_presence_policy(options: OpportunisticOptions) -> None:
-    presence = options.presence
-    if presence is None:
-        return
-    if (
-        options.policy.backoff != presence.policy.rapid_backoff
-        or options.policy.drain_cooldown_seconds != presence.policy.drain_cooldown_seconds
-    ):
-        raise ValueError("opportunistic and presence timing policies must match")
+__all__ = [
+    "ActivityCallback",
+    "ActivityEvent",
+    "ConnectedStep",
+    "InfoReader",
+    "OpportunisticOptions",
+    "OpportunisticSyncError",
+    "PresenceSchedulerPort",
+    "RetryPolicy",
+    "SessionLifecycle",
+    "SessionLifecycleCallbacks",
+    "SessionLifecycleRun",
+    "SessionPhase",
+    "SessionPhaseState",
+    "SessionProvider",
+    "StorageNotReadySessionError",
+    "bounded",
+    "cancel_task",
+    "exit_context",
+    "joined_to_thread",
+    "recoverable_session_outcome",
+    "remaining_budget",
+    "report_activity",
+    "report_cooldown_started",
+    "report_finalization_error",
+    "report_session_error",
+    "sanitize_error_message",
+    "session_error_cause",
+    "session_retry_outcome",
+    "sleep",
+    "stop_after_interruption",
+    "storage_not_ready_delay",
+    "teardown_was_interrupted",
+    "validate_policy",
+    "validate_presence_policy",
+]

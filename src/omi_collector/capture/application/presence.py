@@ -57,6 +57,8 @@ class PresencePolicy:
     drain_cooldown_seconds: float = DEFAULT_CONFIG.presence.drain_cooldown_seconds
     arrival_stability_seconds: float = DEFAULT_CONFIG.presence.arrival_stability_seconds
     arrival_max_gap_seconds: float = DEFAULT_CONFIG.presence.arrival_max_gap_seconds
+    scan_window_seconds: int = DEFAULT_CONFIG.presence.scan_window_seconds
+    scan_pause_seconds: int = DEFAULT_CONFIG.presence.scan_pause_seconds
     rapid_backoff: tuple[float, ...] = DEFAULT_CONFIG.retry.rapid_backoff
     scan_transition_seconds: float = DEFAULT_CONFIG.presence.scan_transition_seconds
     scan_cancel_grace_min_seconds: float = DEFAULT_CONFIG.presence.scan_cancel_grace_min_seconds
@@ -78,6 +80,18 @@ class PresencePolicy:
             )
         ):
             raise ValueError("presence policy bounds must be positive")
+        if (
+            isinstance(self.scan_window_seconds, bool)
+            or not isinstance(self.scan_window_seconds, int)
+            or self.scan_window_seconds <= 0
+        ):
+            raise ValueError("scan_window_seconds must be a positive integer")
+        if (
+            isinstance(self.scan_pause_seconds, bool)
+            or not isinstance(self.scan_pause_seconds, int)
+            or self.scan_pause_seconds < 0
+        ):
+            raise ValueError("scan_pause_seconds must be a non-negative integer")
         if self.scan_cancel_grace_min_seconds > self.scan_cancel_grace_max_seconds:
             raise ValueError("scan cancellation minimum must not exceed its maximum")
         if not 0 <= self.scan_cancel_grace_fraction <= 1:
@@ -149,6 +163,9 @@ class PresenceScheduler:
         self._scanner_transition_lock = asyncio.Lock()
         self._waiter_active = False
         self._force_stop_required = False
+        self._scan_window_deadline: float | None = None
+        self._scan_pause_until: float | None = None
+        self._window_saw_radio: bool = False
 
     @property
     def policy(self) -> PresencePolicy:
@@ -164,6 +181,7 @@ class PresenceScheduler:
         """Arm startup absence recovery without starting a scanner or GATT attempt."""
         if isinstance(self._state, machine.Closed):
             raise RuntimeError("presence scheduler is closed")
+        self._scan_pause_until = None
         self._apply(machine.ResumeInterruptedVisit(at=self._clock()))
 
     async def wait_for_attempt(self) -> PresenceWake | PresenceEnd:
@@ -196,6 +214,7 @@ class PresenceScheduler:
         if isinstance(result.directive, machine.EndVisit):
             return PresenceEnd(result.directive.reason)
         if isinstance(result.directive, machine.Observe):
+            self._scan_pause_until = None
             await self._start_scan()
         return None
 
@@ -215,7 +234,8 @@ class PresenceScheduler:
     async def _wait_for_attempt_step(self) -> PresenceWake | PresenceEnd | None:
         if isinstance(self._state, machine.Closed):
             raise RuntimeError("presence scheduler is closed")
-        await self._start_scan()
+        if not self._is_scan_paused():
+            await self._start_scan()
         await self._flush_scan_recovery()
         if isinstance(self._state, machine.Closed):
             raise RuntimeError("presence scheduler is closed")
@@ -224,6 +244,8 @@ class PresenceScheduler:
             wake = await self._handle_advertisement(advertisement)
             if wake is not None:
                 return wake
+            return None
+        if await self._pause_if_window_due():
             return None
         deadline = machine.armed_deadline(_waiting_state(self._state))
         if self._clock() >= deadline:
@@ -240,8 +262,7 @@ class PresenceScheduler:
     async def _wait_until_event(self, deadline: float) -> PresenceWake | PresenceEnd | None:
         self._changed.clear()
         advertisement_task = asyncio.create_task(self._advertisements.get())
-        health_deadline = self._scan_health.next_deadline if self._scan_health is not None else None
-        wake_deadline = min(deadline, health_deadline) if health_deadline is not None else deadline
+        wake_deadline = self._next_wake_deadline(deadline)
         timer_task = asyncio.create_task(self._sleep_until(wake_deadline))
         changed_task = asyncio.create_task(self._changed.wait())
         try:
@@ -259,6 +280,8 @@ class PresenceScheduler:
                 return await self._handle_advertisement(advertisement)
             if self._scan_health is not None:
                 await self._scan_health.check_deadline(self._clock())
+            if await self._handle_duty_cycle_timer():
+                return None
             if self._clock() < deadline:
                 return None
             return await self._handle_timer(deadline)
@@ -266,6 +289,72 @@ class PresenceScheduler:
             await _cancel_task(advertisement_task)
             await _cancel_task(timer_task)
             await _cancel_task(changed_task)
+
+    async def _handle_duty_cycle_timer(self) -> bool:
+        if await self._pause_if_window_due():
+            return True
+        if self._scan_pause_until is not None and self._clock() >= self._scan_pause_until:
+            self._scan_pause_until = None
+            return True
+        return False
+
+    def _next_wake_deadline(self, deadline: float) -> float:
+        candidates = [deadline]
+        if self._scan_health is not None and self._scan_health.next_deadline is not None:
+            candidates.append(self._scan_health.next_deadline)
+        if self._scan_pause_until is not None:
+            candidates.append(self._scan_pause_until)
+        pause_deadline = self._scan_pause_deadline()
+        if pause_deadline is not None:
+            candidates.append(pause_deadline)
+        return min(candidates)
+
+    def _is_scan_paused(self) -> bool:
+        if self._scan_pause_until is None:
+            return False
+        if self._clock() >= self._scan_pause_until:
+            self._scan_pause_until = None
+            return False
+        return True
+
+    def _has_live_arrival(self) -> bool:
+        if not isinstance(self._state, machine.Searching | machine.CoolingDown):
+            return False
+        if self._state.arrival_started_at is None or self._state.advertisement is None:
+            return False
+        return self._clock() < self._state.advertisement.observed_at + self._policy.arrival_max_gap_seconds
+
+    def _duty_cycle_eligible(self) -> bool:
+        return (
+            self._policy.scan_pause_seconds > 0
+            and self._active_scanner_generation is not None
+            and isinstance(self._state, machine.Searching | machine.CoolingDown)
+        )
+
+    def _scan_pause_deadline(self) -> float | None:
+        if not self._duty_cycle_eligible() or self._scan_window_deadline is None:
+            return None
+        if not self._window_saw_radio and self._scan_health is not None:
+            health_deadline = self._scan_health.next_deadline
+            if health_deadline is not None and health_deadline > self._scan_window_deadline:
+                return None
+        if isinstance(self._state, machine.Searching | machine.CoolingDown) and self._has_live_arrival():
+            advertisement = self._state.advertisement
+            if advertisement is not None:
+                return max(self._scan_window_deadline, advertisement.observed_at + self._policy.arrival_max_gap_seconds)
+        return self._scan_window_deadline
+
+    async def _pause_if_window_due(self) -> bool:
+        pause_deadline = self._scan_pause_deadline()
+        if pause_deadline is None or self._clock() < pause_deadline or self._has_live_arrival():
+            return False
+        await self._pause_scan()
+        return True
+
+    async def _pause_scan(self) -> None:
+        await self._stop_scan()
+        if not isinstance(self._state, machine.Closed):
+            self._scan_pause_until = self._clock() + self._policy.scan_pause_seconds
 
     async def _handle_advertisement(self, advertisement: machine.Advertisement) -> PresenceWake | PresenceEnd | None:
         result = self._apply(machine.AdvertisementObserved(advertisement, processed_at=self._clock()))
@@ -342,8 +431,12 @@ class PresenceScheduler:
         if isinstance(self._state, machine.Closed):
             await self._best_effort_stop_locked(force=True)
             return False
+        started_at = self._clock()
+        self._scan_window_deadline = started_at + self._policy.scan_window_seconds
+        self._scan_pause_until = None
+        self._window_saw_radio = False
         if self._scan_health is not None:
-            self._scan_health.scan_started(generation, self._clock())
+            self._scan_health.scan_started(generation, started_at)
         return True
 
     async def _cleanup_failed_start(self, *, hard: bool) -> None:
@@ -377,6 +470,8 @@ class PresenceScheduler:
             return
         generation = self._active_scanner_generation
         self._active_scanner_generation = None
+        self._scan_window_deadline = None
+        self._window_saw_radio = False
         self._discard_advertisements()
         if self._scan_health is not None and generation is not None:
             self._scan_health.scan_stopping(generation)
@@ -427,6 +522,7 @@ class PresenceScheduler:
     def _receive_scan_radio_activity(self, generation: int, observed_at: float) -> None:
         if generation != self._active_scanner_generation or isinstance(self._state, machine.Closed):
             return
+        self._window_saw_radio = True
         if self._scan_health is not None and self._scan_health.radio_activity(generation, observed_at):
             self._changed.set()
 

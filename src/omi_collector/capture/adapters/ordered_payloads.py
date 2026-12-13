@@ -3,35 +3,38 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
 from typing import cast
 
-from .historical_reconciliation import historical_decision
+from ..domain.physical_recovery import RECORD_SIZE
+from . import historical_reconciliation
 from .internal_audio_store import decode_uint64
+from .ordered_custody import (
+    OrderedPayload,
+    OrderedPredecessor,
+    completed_ordered_replays,
+    ordered_physical_predecessor,
+    published_ordered_sources,
+    require_payload_custody,
+)
+from .ordered_custody_queries import (
+    HistoricalCustodyRow,
+    empty_custody_is_proven,
+    historical_rows,
+    ready_publication_documents,
+)
 from .physical_continuation import completed_physical_originals
-from .ready_ledger import read_ready_ledger
+from .physical_source import source_identity
+from .ready_ledger import source_lineage, valid_ledger_entry
 
-
-@dataclass(frozen=True, slots=True)
-class OrderedPredecessor:
-    artifact_id: str
-    source_id: str
-    source_sha256: str
-    source_start: int
-    byte_count: int
-
-
-@dataclass(frozen=True, slots=True)
-class OrderedPayload:
-    """Physical source custody and its ordering fact, never a numbered audio range."""
-
-    source_id: str
-    source_sha256: str
-    byte_count: int
-    source_start: int
-    read_begin: int
-    read_count: int
-    predecessor: OrderedPredecessor
+__all__ = [
+    "OrderedPayload",
+    "OrderedPredecessor",
+    "next_ordered_physical_start",
+    "ordered_physical_predecessor",
+    "pending_physical_successor",
+    "published_ordered_sources",
+    "select_ordered_payload",
+]
 
 
 def select_ordered_payload(connection: sqlite3.Connection) -> OrderedPayload | None:
@@ -44,14 +47,12 @@ def select_ordered_payload(connection: sqlite3.Connection) -> OrderedPayload | N
         raise ValueError("ordered physical selection requires a stable snapshot")
     predecessor = _latest_numbered_predecessor(connection)
     previous_start = predecessor.source_start
-    from .ordered_full_replay import completed_ordered_replays
-
     published = (
         completed_physical_originals(connection)
         | published_ordered_sources(connection)
         | completed_ordered_replays(connection)
     )
-    rows = _historical_rows(connection)
+    rows = historical_rows(connection)
     candidates = _ordered_candidates(connection, rows, previous_start, published)
     if not candidates:
         return None
@@ -59,49 +60,31 @@ def select_ordered_payload(connection: sqlite3.Connection) -> OrderedPayload | N
     if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
         raise ValueError("historical audio READ order is ambiguous")
     start, row = candidates[0]
-    _require_payload_custody(connection, row)
+    require_payload_custody(connection, row)
     return OrderedPayload(
-        cast(str, row[0]),
-        cast(str, row[6]),
-        cast(int, row[5]) * 444,
+        row.source_id,
+        cast(str, row.committed_sha256),
+        cast(int, row.committed_count) * RECORD_SIZE,
         start,
-        decode_uint64(cast(bytes, row[3])),
-        cast(int, row[4]),
+        decode_uint64(cast(bytes, row.read_begin_start)),
+        cast(int, row.read_begin_count),
         predecessor,
     )
 
 
-def _historical_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
-    return cast(
-        list[tuple[object, ...]],
-        connection.execute(
-            "SELECT s.source_id,s.source_type,s.lifecycle,s.read_begin_start,s.read_begin_count,"
-            "s.committed_count,s.committed_sha256,s.certified_prefix_count,s.coverage_digest,"
-            "h.prior_source_type,h.prior_lifecycle,h.prior_count,h.prior_sha256,h.prior_certified_count,"
-            "h.prior_coverage_digest,"
-            "EXISTS(SELECT 1 FROM capture_tail WHERE source_id=s.source_id) OR "
-            "EXISTS(SELECT 1 FROM capture_conflict WHERE source_id=s.source_id) OR "
-            "EXISTS(SELECT 1 FROM capture_evidence WHERE source_id=s.source_id) OR "
-            "EXISTS(SELECT 1 FROM capture_observation WHERE source_id=s.source_id),s.sequence_start,s.sequence_limit "
-            "FROM capture_historical_custody h JOIN capture_source s ON s.source_id=h.source_id "
-            "WHERE h.disposition='pending' ORDER BY s.sequence_start,s.source_id"
-        ).fetchall(),
-    )
-
-
-def _pending_physical_start(connection: sqlite3.Connection, row: tuple[object, ...]) -> int | None:
-    if not isinstance(row[16], bytes):
+def _pending_physical_start(connection: sqlite3.Connection, row: HistoricalCustodyRow) -> int | None:
+    if not isinstance(row.sequence_start, bytes):
         raise ValueError("historical audio lacks source order")
-    start = decode_uint64(row[16])
-    if (row[1], row[2]) == ("quarantine", "blocked"):
-        _require_payload_custody(connection, row)
+    start = decode_uint64(row.sequence_start)
+    if (row.source_type, row.lifecycle) == ("quarantine", "blocked"):
+        require_payload_custody(connection, row)
         return start
-    if (row[1], row[2]) != ("attempt", "sealed_waiting") or not isinstance(row[17], bytes):
+    if (row.source_type, row.lifecycle) != ("attempt", "sealed_waiting") or not isinstance(row.sequence_limit, bytes):
         raise ValueError("historical source custody is unresolved")
-    if start + cast(int, row[5]) < decode_uint64(row[17]):
-        _require_payload_custody(connection, row)
+    if start + cast(int, row.committed_count) < decode_uint64(row.sequence_limit):
+        require_payload_custody(connection, row)
         return start
-    if historical_decision(connection, cast(str, row[0])) != "legacy_custody":
+    if historical_reconciliation.historical_decision(connection, row.source_id) != "legacy_custody":
         raise ValueError("historical source decision is unresolved")
     return None
 
@@ -110,19 +93,17 @@ def next_ordered_physical_start(connection: sqlite3.Connection) -> int | None:
     """Bound a normal flush by the first pending physical payload in source order."""
     if not connection.in_transaction:
         raise ValueError("ordered physical selection requires a stable snapshot")
-    from .ordered_full_replay import completed_ordered_replays
-
     published = (
         completed_physical_originals(connection)
         | published_ordered_sources(connection)
         | completed_ordered_replays(connection)
     )
     try:
-        for row in _historical_rows(connection):
-            if row[0] in published:
+        for row in historical_rows(connection):
+            if row.source_id in published:
                 continue
-            if row[5] == 0:
-                if not _empty_custody_is_proven(connection, row):
+            if row.committed_count == 0:
+                if not empty_custody_is_proven(connection, row):
                     raise ValueError("historical empty source custody is unresolved")
                 continue
             start = _pending_physical_start(connection, row)
@@ -134,22 +115,9 @@ def next_ordered_physical_start(connection: sqlite3.Connection) -> int | None:
 
 
 def _latest_numbered_predecessor(connection: sqlite3.Connection) -> OrderedPredecessor:
-    import json
-
-    from . import ready_bundles as ready
-    from .collector_state_db import StateKind
-    from .physical_source import source_identity
-
-    rows = cast(
-        list[tuple[str, str]],
-        connection.execute(
-            "SELECT id,payload FROM state WHERE kind=? AND id!='frontier'", (StateKind.READY_PUBLICATION.value,)
-        ).fetchall(),
-    )
     entries: list[tuple[str, dict[str, object]]] = []
-    for artifact_id, payload in rows:
-        value = cast(object, json.loads(payload))
-        if not isinstance(value, dict) or not ready._valid_ledger_entry(artifact_id, cast(dict[str, object], value)):
+    for artifact_id, value in ready_publication_documents(connection):
+        if not isinstance(value, dict) or not valid_ledger_entry(artifact_id, cast(dict[str, object], value)):
             raise ValueError("ordered physical predecessor ledger is invalid")
         entry = cast(dict[str, object], value)
         if type(entry.get("order")) is int:
@@ -158,8 +126,8 @@ def _latest_numbered_predecessor(connection: sqlite3.Connection) -> OrderedPrede
         raise ValueError("ordered physical predecessor is absent")
     artifact_id, latest = max(entries, key=lambda item: cast(int, item[1]["order"]))
     if latest.get("lineage_kind") == "physical_byte_span":
-        return _physical_predecessor(connection, artifact_id, latest)
-    lineage = ready.source_lineage(latest)
+        return ordered_physical_predecessor(connection, artifact_id)
+    lineage = source_lineage(latest)
     if not lineage:
         raise ValueError("ordered physical predecessor lineage is absent")
     start, end, digest = lineage[-1]
@@ -177,203 +145,35 @@ def _latest_numbered_predecessor(connection: sqlite3.Connection) -> OrderedPrede
     if not matches:
         raise ValueError("ordered physical predecessor raw custody is unavailable")
     source_id, count = matches[0]
-    if source_identity(connection, source_id) != (cast(int, count) * 444, digest):
+    if source_identity(connection, source_id) != (cast(int, count) * RECORD_SIZE, digest):
         raise ValueError("ordered physical predecessor custody changed")
-    return OrderedPredecessor(artifact_id, source_id, digest, start, cast(int, count) * 444)
-
-
-def _physical_predecessor(
-    connection: sqlite3.Connection, artifact_id: str, entry: dict[str, object]
-) -> OrderedPredecessor:
-    import json
-    from hashlib import sha256
-
-    from ..domain.physical_publication import validate_physical_descriptor
-    from . import ready_bundles as ready
-    from .collector_state_db import StateKind
-
-    rows = cast(
-        list[tuple[str, str]],
-        connection.execute("SELECT id,payload FROM state WHERE kind=?", (StateKind.PHYSICAL_IMPORT.value,)).fetchall(),
-    )
-    matches: list[tuple[str, dict[str, object]]] = []
-    for marker_id, raw in rows:
-        value = cast(object, json.loads(raw))
-        if isinstance(value, dict):
-            marker = cast(dict[str, object], value)
-            if marker.get("state") == "published" and marker.get("artifact_id") == artifact_id:
-                matches.append((marker_id, marker))
-    if len(matches) != 1:
-        raise ValueError("ordered physical predecessor marker is missing or ambiguous")
-    marker_id, marker = matches[0]
-    if not isinstance(marker.get("ordering"), dict):
-        raise ValueError("ordered physical predecessor lacks ordering proof")
-    descriptor = validate_physical_descriptor(
-        {
-            "format": "omi-audio-v2-ordered-physical-v1",
-            **{
-                key: entry[key]
-                for key in ("source_id", "source_sha256", "source_bytes", "spans", "seams", "record_count")
-            },
-            "ordering": marker["ordering"],
-            "overlap": marker["overlap"],
-            "record_projection_sha256": marker["record_projection_sha256"],
-        }
-    )
-    digest = sha256(ready._canonical(descriptor)).hexdigest()
-    if (
-        marker.get("source_id") != descriptor["source_id"]
-        or marker.get("descriptor_sha256") != digest
-        or marker_id != sha256(f"{digest}:0:{artifact_id}".encode()).hexdigest()
-    ):
-        raise ValueError("ordered physical predecessor proof changed")
-    ready._v2_byte_span_projection(ready._canonical(descriptor), entry)
-    source_id = cast(str, descriptor["source_id"])
-    custody = cast(
-        tuple[object, ...] | None,
-        connection.execute(
-            "SELECT s.committed_count,s.committed_sha256,h.prior_sha256,h.disposition "
-            "FROM capture_source s JOIN capture_historical_custody h ON s.source_id=h.source_id WHERE s.source_id=?",
-            (source_id,),
-        ).fetchone(),
-    )
-    if custody is None or tuple(custody) != (
-        cast(int, descriptor["source_bytes"]) // 444,
-        descriptor["source_sha256"],
-        descriptor["source_sha256"],
-        "pending",
-    ):
-        raise ValueError("ordered physical predecessor custody changed")
-    ordering = cast(dict[str, object], descriptor["ordering"])
-    return OrderedPredecessor(
-        artifact_id,
-        source_id,
-        cast(str, descriptor["source_sha256"]),
-        cast(int, ordering["source_start"]),
-        cast(int, descriptor["source_bytes"]),
-    )
-
-
-def published_ordered_sources(connection: sqlite3.Connection) -> frozenset[str]:
-    import json
-
-    from .collector_state_db import StateKind
-
-    result: set[str] = set()
-    rows = cast(
-        list[tuple[str]],
-        connection.execute("SELECT payload FROM state WHERE kind=?", (StateKind.PHYSICAL_IMPORT.value,)).fetchall(),
-    )
-    for (raw,) in rows:
-        value = cast(object, json.loads(raw))
-        if not isinstance(value, dict):
-            raise ValueError("ordered physical marker is invalid")
-        marker = cast(dict[str, object], value)
-        if marker.get("state") != "published" or "ordering" not in marker:
-            continue
-        artifact_id = marker.get("artifact_id")
-        if not isinstance(artifact_id, str):
-            raise ValueError("ordered physical ledger is absent")
-        try:
-            entry = read_ready_ledger(connection, artifact_id)
-        except ValueError as error:
-            raise ValueError("ordered physical ledger is invalid") from error
-        if entry is None:
-            raise ValueError("ordered physical ledger is absent")
-        result.add(_physical_predecessor(connection, artifact_id, entry).source_id)
-    return frozenset(result)
+    return OrderedPredecessor(artifact_id, source_id, digest, start, cast(int, count) * RECORD_SIZE)
 
 
 def _ordered_candidates(
-    connection: sqlite3.Connection, rows: list[tuple[object, ...]], previous_start: int, published: frozenset[str]
-) -> list[tuple[int, tuple[object, ...]]]:
-    candidates: list[tuple[int, tuple[object, ...]]] = []
+    connection: sqlite3.Connection, rows: list[HistoricalCustodyRow], previous_start: int, published: frozenset[str]
+) -> list[tuple[int, HistoricalCustodyRow]]:
+    candidates: list[tuple[int, HistoricalCustodyRow]] = []
     for row in rows:
-        if row[0] in published:
+        if row.source_id in published:
             continue
-        if row[5] == 0:
-            if _empty_custody_is_proven(connection, row):
+        if row.committed_count == 0:
+            if empty_custody_is_proven(connection, row):
                 continue
             raise ValueError("historical empty source has unresolved custody")
-        if not isinstance(row[3], bytes):
+        if not isinstance(row.read_begin_start, bytes):
             raise ValueError("historical audio has no observed READ order")
-        if not isinstance(row[16], bytes):
+        if not isinstance(row.sequence_start, bytes):
             raise ValueError("historical audio has no initial source order")
-        start = decode_uint64(row[16])
+        start = decode_uint64(row.sequence_start)
         if start <= previous_start:
             raise ValueError("historical audio precedes its established predecessor")
         candidates.append((start, row))
     return candidates
 
 
-def _empty_custody_is_proven(connection: sqlite3.Connection, row: tuple[object, ...]) -> bool:
-    from hashlib import sha256
-
-    empty_digest = sha256().hexdigest()
-    if row[11] != 0 or row[6] != empty_digest or row[12] != empty_digest or row[15]:
-        return False
-    source_id = row[0]
-    missing = cast(
-        tuple[int] | None,
-        connection.execute(
-            "SELECT EXISTS(SELECT 1 FROM capture_record WHERE source_id=?) OR "
-            "EXISTS(SELECT 1 FROM capture_read_leg WHERE source_id=?) OR "
-            "EXISTS(SELECT 1 FROM capture_recovery_candidate WHERE source_id=?) OR "
-            "EXISTS(SELECT 1 FROM capture_framing_incident WHERE incident_id=?) OR "
-            "EXISTS(SELECT 1 FROM publication_cohort_member WHERE source_id=?) OR "
-            "EXISTS(SELECT 1 FROM ready_stage_range WHERE source_id=?) OR "
-            "EXISTS(SELECT 1 FROM ready_v2_stage_range WHERE source_id=?)",
-            (source_id,) * 7,
-        ).fetchone(),
-    )
-    return missing is not None and missing[0] == 0
-
-
-def _require_payload_custody(connection: sqlite3.Connection, row: tuple[object, ...]) -> None:
-    if (row[1], row[2]) not in {("quarantine", "blocked"), ("attempt", "sealed_waiting")}:
-        raise ValueError("historical payload requires separate custody review")
-    if (row[1], row[2], row[5], row[6], row[7], row[8]) != tuple(row[9:15]):
-        raise ValueError("historical payload custody changed")
-    if type(row[4]) is not int or row[4] <= 0 or type(row[5]) is not int or row[5] <= 0:
-        raise ValueError("historical payload READ evidence is invalid")
-    if (row[1], row[2]) == ("quarantine", "blocked") and (row[7] != row[5] or row[8] != row[6]):
-        raise ValueError("historical payload lacks a durable certified prefix")
-    if row[15] and not _has_isolated_tail(connection, row):
-        raise ValueError("historical payload requires separate custody review")
-    if historical_decision(connection, cast(str, row[0])) is None:
-        raise ValueError("historical payload lacks a durable custody decision")
-
-
-def _has_isolated_tail(connection: sqlite3.Connection, row: tuple[object, ...]) -> bool:
-    """Allow full certified records while retaining a separate, bounded partial tail."""
-    if (row[1], row[2]) != ("quarantine", "blocked"):
-        return False
-    source_id = row[0]
-    count = cast(int, row[5])
-    result = cast(
-        tuple[int] | None,
-        connection.execute(
-            "SELECT EXISTS(SELECT 1 FROM capture_tail WHERE source_id=? AND complete_high_water=? "
-            "AND byte_offset=? AND typeof(bytes)='blob' AND length(bytes) BETWEEN 1 AND 443 "
-            "AND received_high_water=byte_offset+length(bytes)) "
-            "AND NOT EXISTS(SELECT 1 FROM capture_conflict WHERE source_id=?) "
-            "AND NOT EXISTS(SELECT 1 FROM capture_evidence WHERE source_id=?) "
-            "AND NOT EXISTS(SELECT 1 FROM capture_observation WHERE source_id=?) "
-            "AND NOT EXISTS(SELECT 1 FROM capture_framing_incident WHERE incident_id=?) "
-            "AND NOT EXISTS(SELECT 1 FROM capture_recovery_candidate WHERE source_id=? OR incident_id=?)",
-            (source_id, count, count * 444, source_id, source_id, source_id, source_id, source_id, source_id),
-        ).fetchone(),
-    )
-    return result is not None and result[0] == 1
-
-
 def pending_physical_successor(connection: sqlite3.Connection, source_id: str) -> bool:
     """Keep only the latest numbered source while later historical audio is pending."""
-    import json
-
-    from . import ready_bundles as ready
-    from .collector_state_db import StateKind
-
     source = cast(
         tuple[object, ...] | None,
         connection.execute(
@@ -382,15 +182,8 @@ def pending_physical_successor(connection: sqlite3.Connection, source_id: str) -
     )
     if source is None:
         return False
-    rows = cast(
-        list[tuple[str, str]],
-        connection.execute(
-            "SELECT id,payload FROM state WHERE kind=? AND id!='frontier'", (StateKind.READY_PUBLICATION.value,)
-        ).fetchall(),
-    )
     entries: list[tuple[str, dict[str, object]]] = []
-    for artifact_id, raw in rows:
-        value = cast(object, json.loads(raw))
+    for artifact_id, value in ready_publication_documents(connection):
         if isinstance(value, dict):
             entry = cast(dict[str, object], value)
             if isinstance(entry.get("order"), int):
@@ -398,9 +191,9 @@ def pending_physical_successor(connection: sqlite3.Connection, source_id: str) -
     if not entries:
         return False
     artifact_id, latest = max(entries, key=lambda pair: cast(int, pair[1]["order"]))
-    if not ready._valid_ledger_entry(artifact_id, latest) or latest.get("lineage_kind") == "physical_byte_span":
+    if not valid_ledger_entry(artifact_id, latest) or latest.get("lineage_kind") == "physical_byte_span":
         return False
-    lineage = ready.source_lineage(latest)
+    lineage = source_lineage(latest)
     if not lineage:
         return False
     start, end, digest = lineage[-1]
@@ -414,14 +207,3 @@ def pending_physical_successor(connection: sqlite3.Connection, source_id: str) -
         ).fetchone()
         is not None
     )
-
-
-def ordered_physical_predecessor(connection: sqlite3.Connection, artifact_id: str) -> OrderedPredecessor:
-    """Authenticate a published ordered physical artifact and its retained source."""
-    try:
-        entry = read_ready_ledger(connection, artifact_id)
-    except ValueError as error:
-        raise ValueError("ordered physical ledger is invalid") from error
-    if entry is None:
-        raise ValueError("ordered physical ledger is absent")
-    return _physical_predecessor(connection, artifact_id, entry)

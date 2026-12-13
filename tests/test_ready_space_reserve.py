@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import closing
 from pathlib import Path
 from struct import pack
@@ -9,7 +10,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_bundles, ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_PAYLOAD_SIZE,
@@ -71,8 +72,8 @@ def test_v2_reserve_ignores_unrelated_audio_pages_and_checks_each_device(
         page_size = cast(int, connection.execute("PRAGMA page_size").fetchone()[0])
         page_count = cast(int, connection.execute("PRAGMA page_count").fetchone()[0])
     database_bytes = max(database.path.stat().st_size, page_size * page_count)
-    available = ready_bundles._TYPED_SPACE_HEADROOM + _FREE_ABOVE_HEADROOM
-    assert ready_bundles._TYPED_SPACE_HEADROOM + database_bytes > available
+    available = ready_storage.TYPED_SPACE_HEADROOM + _FREE_ABOVE_HEADROOM
+    assert ready_storage.TYPED_SPACE_HEADROOM + database_bytes > available
 
     real_stat = Path.stat
     database_device = real_stat(database.path).st_dev
@@ -89,7 +90,7 @@ def test_v2_reserve_ignores_unrelated_audio_pages_and_checks_each_device(
         f_frsize = 4096
         f_bavail = available // f_frsize
 
-    monkeypatch.setattr(ready_bundles.os, "statvfs", lambda path: checked.append(Path(path)) or _Available())
+    monkeypatch.setattr(os, "statvfs", lambda path: checked.append(Path(path)) or _Available())
     outcome = ready_bundles.finalize_public_audio_v2(
         store,
         (source,),
@@ -125,7 +126,7 @@ def test_v2_shortage_retains_requirements_for_both_filesystems(tmp_path: Path, m
         checked.append((path, required))
         raise ready_bundles.ReadySpaceError(path, required)
 
-    monkeypatch.setattr(ready_bundles, "_require_typed_filesystem_space", shortage)
+    monkeypatch.setattr(ready_storage, "_require_typed_filesystem_space", shortage)
     with pytest.raises(ready_bundles.ReadySpaceError) as raised:
         ready_bundles.finalize_public_audio_v2(
             store,

@@ -46,7 +46,7 @@ def test_service_recovers_phy_before_readiness(scenario: str, monkeypatch: pytes
 
     monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", tmp_path / "installed" / "config.toml")
     monkeypatch.setattr(capture_cli, "make_guard", guard)
-    monkeypatch.setattr(cli, "_notify_systemd_ready", lambda: events.append("ready"))
+    monkeypatch.setattr(cli, "notify_systemd_ready", lambda: events.append("ready"))
     monkeypatch.setattr(cli, "_sync", lambda *_args, **_kwargs: events.append("sync"))
     monkeypatch.setattr(
         "omi_collector.capture.application.operational_telemetry.system_host_boot_id",

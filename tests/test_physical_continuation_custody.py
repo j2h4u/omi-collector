@@ -10,7 +10,7 @@ import pytest
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.physical_continuation import physical_continuation
-from omi_collector.capture.adapters.ready_bundles import _canonical
+from omi_collector.capture.adapters.ready_ledger import canonical_json
 from test_physical_ready_custody import _physical_entry
 from test_physical_stage_e2e import _seed
 
@@ -26,7 +26,7 @@ def _prepared(db: StateDB) -> tuple[str, dict[str, object], dict[str, object]]:
             for key in ("source_id", "source_sha256", "source_bytes", "spans", "seams", "record_count")
         }
     )
-    digest = hashlib.sha256(_canonical(descriptor)).hexdigest()
+    digest = hashlib.sha256(canonical_json(descriptor)).hexdigest()
     marker_id = hashlib.sha256(f"{digest}:0:{artifact_id}".encode()).hexdigest()
     marker = {
         "state": "published",

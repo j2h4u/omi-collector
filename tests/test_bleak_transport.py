@@ -15,6 +15,7 @@ from dbus_fast import Message, MessageType, Variant
 from dbus_fast.aio import MessageBus
 
 import omi_collector.capture.adapters.bleak_transport as bleak_transport
+import omi_collector.capture.adapters.bluez_att_mtu as bluez_att_mtu
 from omi_collector.capture.adapters.bleak_transport import (
     BleakRingTransport,
     ClientFactory,
@@ -378,7 +379,7 @@ async def test_bluez_att_mtu_query_requires_live_backend_seam() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         assert (
-            await bleak_transport._read_bluez_att_mtu(
+            await bluez_att_mtu.read_bluez_att_mtu(
                 cast(bleak_transport.BleakClientLike, client), characteristic, None, timeout_seconds=0.1
             )
             is None
@@ -1466,6 +1467,8 @@ async def test_gatt_handshake_debug_events_follow_connection_boundaries() -> Non
 
     original_debug_event = bleak_transport.debug_event
     bleak_transport.debug_event = record
+    original_bluez_debug_event = bluez_att_mtu.debug_event
+    bluez_att_mtu.debug_event = record
     try:
         transport = BleakRingTransport("fake", client_factory=_factory_for(client))
         with warnings.catch_warnings(record=True) as caught:
@@ -1475,6 +1478,7 @@ async def test_gatt_handshake_debug_events_follow_connection_boundaries() -> Non
         assert not caught
     finally:
         bleak_transport.debug_event = original_debug_event
+        bluez_att_mtu.debug_event = original_bluez_debug_event
 
     names = [event for event, _fields in events]
     expected = [
@@ -1508,12 +1512,15 @@ async def test_missing_bluez_att_mtu_is_diagnostic_only() -> None:
 
     original_debug_event = bleak_transport.debug_event
     bleak_transport.debug_event = record
+    original_bluez_debug_event = bluez_att_mtu.debug_event
+    bluez_att_mtu.debug_event = record
     try:
         transport = BleakRingTransport("fake", client_factory=_factory_for(client))
         await transport.connect()
         await transport.disconnect()
     finally:
         bleak_transport.debug_event = original_debug_event
+        bluez_att_mtu.debug_event = original_bluez_debug_event
 
     observed = next(fields for event, fields in debug_events if event == "ble_gatt_att_mtu_observed")
     assert observed["att_mtu"] is None
@@ -1555,7 +1562,7 @@ async def test_bluez_att_mtu_query_failures_are_nonfatal_without_warnings() -> N
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             assert (
-                await bleak_transport._read_bluez_att_mtu(
+                await bluez_att_mtu.read_bluez_att_mtu(
                     cast(bleak_transport.BleakClientLike, client),
                     client.services[0].characteristics[0],
                     None,
@@ -1588,12 +1595,15 @@ async def test_bluez_att_mtu_accepts_protocol_boundary_values() -> None:
 
         original_debug_event = bleak_transport.debug_event
         bleak_transport.debug_event = record
+        original_bluez_debug_event = bluez_att_mtu.debug_event
+        bluez_att_mtu.debug_event = record
         try:
             transport = BleakRingTransport("fake", client_factory=_factory_for(client))
             await transport.connect()
             await transport.disconnect()
         finally:
             bleak_transport.debug_event = original_debug_event
+            bluez_att_mtu.debug_event = original_bluez_debug_event
 
         observed = next(fields for name, fields in events if name == "ble_gatt_att_mtu_observed")
         assert observed["att_mtu"] == mtu
@@ -1630,12 +1640,15 @@ async def test_bluez_error_name_diagnostic_accepts_standard_and_128_char_names_a
 
         original_debug_event = bleak_transport.debug_event
         bleak_transport.debug_event = record
+        original_bluez_debug_event = bluez_att_mtu.debug_event
+        bluez_att_mtu.debug_event = record
         try:
             transport = BleakRingTransport("fake", client_factory=_factory_for(client))
             await transport.connect()
             await transport.disconnect()
         finally:
             bleak_transport.debug_event = original_debug_event
+            bluez_att_mtu.debug_event = original_bluez_debug_event
         event = next(fields for event_name, fields in events if event_name == "ble_gatt_att_mtu_query_failed")
         assert event["error_name"] == expected
 

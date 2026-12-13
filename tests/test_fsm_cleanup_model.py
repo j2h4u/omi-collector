@@ -16,11 +16,11 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from omi_collector.capture.application.quarantine_maintenance import (
-    _cleanup_transition,
-    _CleanupEvent,
-    _CleanupPhase,
-    _CleanupState,
+from omi_collector.capture.application.maintenance_backoff import (
+    CleanupEvent,
+    CleanupPhase,
+    CleanupState,
+    cleanup_transition,
 )
 from omi_collector.config import CLEANUP_INTERVAL_SECONDS
 
@@ -30,13 +30,13 @@ from omi_collector.config import CLEANUP_INTERVAL_SECONDS
 def test_generated_cleanup_phase_order(actions: list[str]) -> None:
     order = ("waiting", "ack", "publication", "raw", "expiry", "vacuum")
     position = 0
-    state = _CleanupState(_CleanupPhase.WAITING, 0.0)
+    state = CleanupState(CleanupPhase.WAITING, 0.0)
     for index, action in enumerate(actions):
         now = float(index * CLEANUP_INTERVAL_SECONDS * 2)
         prior = order[position]
         if action == "advance" and position == 0:
             with pytest.raises(ValueError):
-                _cleanup_transition(state, _CleanupEvent.ADVANCE, now)
+                cleanup_transition(state, CleanupEvent.ADVANCE, now)
         else:
             if action == "wake" and position == 0:
                 position = 1
@@ -44,7 +44,7 @@ def test_generated_cleanup_phase_order(actions: list[str]) -> None:
                 position = (position + 1) % len(order)
             elif action == "defer":
                 position = 0
-            state = _cleanup_transition(state, _CleanupEvent(action), now)
+            state = cleanup_transition(state, CleanupEvent(action), now)
             assert state.phase.value == order[position]
         event(f"{prior}:{action}:{order[position]}")
 
@@ -54,28 +54,28 @@ def test_bounded_cleanup_reachability_and_guards() -> None:
     from itertools import product
 
     visited: set[tuple[str, str, str]] = set()
-    for actions in product(_CleanupEvent, repeat=6):
-        state = _CleanupState(_CleanupPhase.WAITING, 10.0)
+    for actions in product(CleanupEvent, repeat=6):
+        state = CleanupState(CleanupPhase.WAITING, 10.0)
         now = 10.0
         for index, action in enumerate(actions):
             now = 10.0 + index * CLEANUP_INTERVAL_SECONDS * 2
             before = state.phase.value
-            if state.phase is _CleanupPhase.WAITING and action is _CleanupEvent.ADVANCE:
+            if state.phase is CleanupPhase.WAITING and action is CleanupEvent.ADVANCE:
                 with pytest.raises(ValueError):
-                    _cleanup_transition(state, action, now)
+                    cleanup_transition(state, action, now)
                 visited.add((before, action.value, "invalid"))
                 continue
-            state = _cleanup_transition(state, action, now)
+            state = cleanup_transition(state, action, now)
             visited.add((before, action.value, state.phase.value))
         # A fair suffix supplies due wake and successful advances, with no capture.
         now += CLEANUP_INTERVAL_SECONDS * 2
-        if state.phase is _CleanupPhase.WAITING:
-            state = _cleanup_transition(state, _CleanupEvent.WAKE, now)
+        if state.phase is CleanupPhase.WAITING:
+            state = cleanup_transition(state, CleanupEvent.WAKE, now)
         for _ in range(5):
-            if state.phase is _CleanupPhase.WAITING:
+            if state.phase is CleanupPhase.WAITING:
                 break
-            state = _cleanup_transition(state, _CleanupEvent.ADVANCE, now)
-        assert state.phase is _CleanupPhase.WAITING
+            state = cleanup_transition(state, CleanupEvent.ADVANCE, now)
+        assert state.phase is CleanupPhase.WAITING
         assert state.due_at > now
     required = (
         ("waiting", "wake", "ack"),
@@ -87,20 +87,20 @@ def test_bounded_cleanup_reachability_and_guards() -> None:
         ("waiting", "advance", "invalid"),
     )
     assert set(required) <= visited
-    initial = _CleanupState(_CleanupPhase.WAITING, 10.0)
-    assert _cleanup_transition(initial, _CleanupEvent.WAKE, 9.0) == initial
-    admitted = _cleanup_transition(initial, _CleanupEvent.WAKE, 10.0)
-    assert admitted.phase is _CleanupPhase.ACK
+    initial = CleanupState(CleanupPhase.WAITING, 10.0)
+    assert cleanup_transition(initial, CleanupEvent.WAKE, 9.0) == initial
+    admitted = cleanup_transition(initial, CleanupEvent.WAKE, 10.0)
+    assert admitted.phase is CleanupPhase.ACK
     assert admitted.deadline > 10.0
-    assert _cleanup_transition(initial, _CleanupEvent.DEFER, 10.0) == initial
+    assert cleanup_transition(initial, CleanupEvent.DEFER, 10.0) == initial
 
 
 def test_publication_attempt_outcomes_preserve_cleanup_obligations() -> None:
     visited: set[tuple[str, str]] = set()
     for outcome in ("published", "waiting", "transient", "blocked", "capture"):
-        state = _CleanupState(_CleanupPhase.PUBLICATION, 0.0, 600.0)
-        action = _CleanupEvent.DEFER if outcome in {"blocked", "capture"} else _CleanupEvent.ADVANCE
-        state = _cleanup_transition(state, action, 1.0)
+        state = CleanupState(CleanupPhase.PUBLICATION, 0.0, 600.0)
+        action = CleanupEvent.DEFER if outcome in {"blocked", "capture"} else CleanupEvent.ADVANCE
+        state = cleanup_transition(state, action, 1.0)
         visited.add((outcome, state.phase.value))
     assert visited == {
         ("published", "raw"),

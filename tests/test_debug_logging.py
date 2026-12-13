@@ -15,20 +15,22 @@ import pytest
 from omi_collector.capture.adapters import debug_logging
 from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.debug_logging import (
-    _validate_runtime_event,
     close_debug_logging,
     configure_debug_logging,
     debug_event,
     debug_exception,
+    safe_exception_summary,
+    set_runtime_status_sink,
+)
+from omi_collector.capture.adapters.quality_metrics import SQLiteQualityMetrics
+from omi_collector.capture.adapters.runtime_status_projection import (
     import_legacy_runtime_status,
     legacy_runtime_projection,
     merge_runtime_status,
     read_runtime_status,
-    safe_exception_summary,
-    set_runtime_status_sink,
+    validate_runtime_event,
     write_runtime_status_event,
 )
-from omi_collector.capture.adapters.quality_metrics import SQLiteQualityMetrics
 from omi_collector.config import DEFAULT_CONFIG, DebugLogConfig
 
 
@@ -600,4 +602,4 @@ def test_live_unavailable_rssi_keeps_status_absent(tmp_path: Path) -> None:
 )
 def test_runtime_event_validator_rejects_malformed_event_boundaries(value: dict[str, object]) -> None:
     with pytest.raises(ValueError):
-        _validate_runtime_event(value)
+        validate_runtime_event(value)

@@ -2,48 +2,47 @@
 
 from __future__ import annotations
 
-import json
 import os
-import sqlite3
-import stat
 from collections.abc import Iterable
-from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import cast
 
-from omi_collector.capture.adapters.ble_scan_health_store import project_ble_scan_incident
+from omi_collector.capture.adapters.ble_scan_health_store import read_ble_scan_incident_summary
 from omi_collector.capture.adapters.collector_state_db import (
     StateDB,
     StateDBError,
     StateKind,
-    raise_if_sqlite_storage_fault,
 )
 from omi_collector.capture.adapters.confirmed_loss import (
     ConfirmedLossError,
     ConfirmedLossFact,
     read_confirmed_losses,
 )
-from omi_collector.capture.adapters.debug_logging import read_runtime_status
 from omi_collector.capture.adapters.firmware_observations import FirmwareObservation, read_firmware_observations
-from omi_collector.capture.adapters.internal_audio_store import decode_uint64
 from omi_collector.capture.adapters.operational_status import (
     OperationalIdentity,
     OperationalStatusError,
     read_operational_status,
+)
+from omi_collector.capture.adapters.operator_status_queries import (
+    FramingConflictRow,
+    FramingObservationRow,
+    FramingSourceRow,
+    read_audio_custody_counts,
+    read_unresolved_framing_conflicts,
+    read_unresolved_framing_observations,
+    read_unresolved_framing_sources,
 )
 from omi_collector.capture.adapters.quality_metrics import (
     QualityMetricsError,
     read_quality_events,
     validate_quality_event,
 )
+from omi_collector.capture.adapters.runtime_status_projection import read_runtime_status
 from omi_collector.capture.application.operational_telemetry import system_host_boot_id
-from omi_collector.capture.domain.internal_audio_machine import QUARANTINE_CUSTODY_HOLD_REASONS
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE
-from omi_collector.config import DEFAULT_CONFIG
 from omi_collector.json_type_guards import is_dict as _is_dict
-from omi_collector.json_type_guards import is_list as _is_list
 from omi_collector.spool_metrics import collect_spool_window_metrics
 from omi_collector.storage_layout import StorageLayout
 
@@ -52,12 +51,6 @@ _OPERATIONAL_ATTENTION = {
     "publication": "ready_publication_blocked",
     "clock": "clock_correction_blocked",
 }
-_INCIDENT_SOURCES_CTE = (
-    "WITH incident_sources(incident_id,source_id) AS ("
-    "SELECT incident_id,incident_id FROM capture_framing_incident UNION "
-    "SELECT incident_id,source_id FROM capture_observation UNION "
-    "SELECT incident_id,source_id FROM capture_recovery_candidate) "
-)
 
 
 class OperatorStatusError(ValueError):
@@ -177,35 +170,6 @@ class _QualityEvent:
     drift_seconds: float | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class _FramingRow:
-    incident_id: str
-    source_id: str
-    leg_generation: int
-    confirmed_damage: bool
-    source_start: int
-    read_start: int
-    read_count: int
-    fault_offset: int | None
-    prefix_record_count: int
-    tail_range: tuple[int, int] | None
-    chunk_range: tuple[int, int] | None
-
-
-@dataclass(frozen=True, slots=True)
-class _FramingSourceRow:
-    incident_id: str
-    source_id: str
-    sequence_start: int
-    committed_count: int
-    verified_count: int
-    confirmed_frontier: int
-    verified_conflict: bool
-    tail_generation: int | None
-    tail_offset: int | None
-    tail_size: int | None
-
-
 def collect_operator_status(
     layout: StorageLayout,
     *,
@@ -241,7 +205,7 @@ def collect_operator_status(
         current_identity = identity or OperationalIdentity(system_host_boot_id(), os.environ.get("INVOCATION_ID"))
         operational_status = read_operational_status(db, current_identity)
         runtime, custody_holds, audio_integrity, ble_scan_incident, generated = _read_dated_runtime_status(
-            db, now, operational_status, current_identity
+            db, end, operational_status, current_identity
         )
     except (
         ConfirmedLossError,
@@ -282,11 +246,10 @@ def collect_operator_status(
 def _audio_integrity_summary(db: StateDB) -> dict[str, object]:
     """Project only unresolved framing metadata, never its audio bytes."""
     observations: dict[tuple[str, int], dict[str, object]] = {}
-    sources = _group_framing_sources(tuple(_decode_framing_source(row) for row in _unresolved_framing_source_rows(db)))
-    for raw_row in _unresolved_framing_rows(db):
-        _accumulate_framing_row(observations, _decode_framing_row(raw_row))
-    conflicts = _unresolved_conflict_rows(db)
-    conflict_summary = _finish_conflict_summary(conflicts)
+    sources = _group_framing_sources(read_unresolved_framing_sources(db))
+    for row in read_unresolved_framing_observations(db):
+        _accumulate_framing_row(observations, row)
+    conflict_summary = _finish_conflict_summary(read_unresolved_framing_conflicts(db))
     observation_summary = _finish_framing_summary(observations)
     source_summary = [_project_framing_source(source) for source in sources]
     retained_bytes = sum(cast(int, source["retained_raw_bytes"]) for source in source_summary)
@@ -307,89 +270,14 @@ def _audio_integrity_summary(db: StateDB) -> dict[str, object]:
     }
 
 
-def _unresolved_framing_source_rows(db: StateDB) -> list[sqlite3.Row]:
-    try:
-        with closing(db.open_connection(read_only=True)) as connection, db.access(connection):
-            return connection.execute(
-                _INCIDENT_SOURCES_CTE
-                + "SELECT incident.incident_id, source.source_id, source.sequence_start, source.committed_count, "
-                "COALESCE(legs.verified_count,0), incident.confirmed_frontier, incident.verified_conflict, "
-                "tail.leg_generation, tail.byte_offset, length(tail.bytes) "
-                "FROM capture_framing_incident AS incident "
-                "JOIN incident_sources AS related ON related.incident_id=incident.incident_id "
-                "JOIN capture_source AS source ON source.source_id=related.source_id "
-                "LEFT JOIN (SELECT source_id,MAX(verified_count) AS verified_count "
-                "FROM capture_read_leg GROUP BY source_id) AS legs ON legs.source_id=source.source_id "
-                "LEFT JOIN capture_tail AS tail ON tail.source_id=source.source_id "
-                "WHERE incident.status='unresolved' ORDER BY source.source_id, incident.incident_id"
-            ).fetchall()
-    except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise OperatorStatusError("framing source custody is unreadable") from error
-
-
-def _decode_framing_source(row: sqlite3.Row) -> _FramingSourceRow:
-    try:
-        (
-            incident_id,
-            source_id,
-            encoded_start,
-            committed_count,
-            verified_count,
-            encoded_frontier,
-            verified_conflict,
-            tail_generation,
-            tail_offset,
-            tail_size,
-        ) = cast(tuple[object, ...], row)
-        sequence_start = decode_uint64(cast(bytes, encoded_start))
-        confirmed_frontier = decode_uint64(cast(bytes, encoded_frontier))
-    except (StateDBError, TypeError, ValueError) as error:
-        raise OperatorStatusError("framing source metadata is invalid") from error
-    if (
-        not isinstance(incident_id, str)
-        or not isinstance(source_id, str)
-        or type(committed_count) is not int
-        or committed_count < 0
-        or type(verified_count) is not int
-    ):
-        raise OperatorStatusError("framing source metadata is invalid")
-    if (
-        not 0 <= verified_count <= committed_count
-        or type(verified_conflict) is not int
-        or verified_conflict not in (0, 1)
-    ):
-        raise OperatorStatusError("framing source metadata is invalid")
-    if tail_generation is not None and (type(tail_generation) is not int or tail_generation < 0):
-        raise OperatorStatusError("framing source metadata is invalid")
-    if tail_offset is not None and (type(tail_offset) is not int or tail_offset < 0):
-        raise OperatorStatusError("framing source metadata is invalid")
-    if tail_size is not None and (type(tail_size) is not int or not 1 <= tail_size < RECORD_SIZE):
-        raise OperatorStatusError("framing source metadata is invalid")
-    if (tail_generation is None) != (tail_offset is None) or (tail_generation is None) != (tail_size is None):
-        raise OperatorStatusError("framing source metadata is invalid")
-    return _FramingSourceRow(
-        incident_id,
-        source_id,
-        sequence_start,
-        committed_count,
-        verified_count,
-        confirmed_frontier,
-        bool(verified_conflict),
-        cast(int | None, tail_generation),
-        cast(int | None, tail_offset),
-        cast(int | None, tail_size),
-    )
-
-
-def _group_framing_sources(rows: tuple[_FramingSourceRow, ...]) -> tuple[tuple[_FramingSourceRow, ...], ...]:
-    by_source: dict[str, list[_FramingSourceRow]] = {}
+def _group_framing_sources(rows: tuple[FramingSourceRow, ...]) -> tuple[tuple[FramingSourceRow, ...], ...]:
+    by_source: dict[str, list[FramingSourceRow]] = {}
     for row in rows:
         by_source.setdefault(row.source_id, []).append(row)
     return tuple(tuple(by_source[source_id]) for source_id in sorted(by_source))
 
 
-def _project_framing_source(rows: tuple[_FramingSourceRow, ...]) -> dict[str, object]:
+def _project_framing_source(rows: tuple[FramingSourceRow, ...]) -> dict[str, object]:
     source = rows[0]
     if any(
         row.sequence_start != source.sequence_start
@@ -437,121 +325,7 @@ def _project_framing_source(rows: tuple[_FramingSourceRow, ...]) -> dict[str, ob
     }
 
 
-def _unresolved_framing_rows(db: StateDB) -> list[sqlite3.Row]:
-    try:
-        with closing(db.open_connection(read_only=True)) as connection, db.access(connection):
-            return connection.execute(
-                "SELECT incident.incident_id, observation.source_id, observation.leg_generation, "
-                "incident.confirmed_damage, source.sequence_start, observation.read_start, "
-                "observation.read_count, observation.fault_offset, observation.prefix_record_count, "
-                "observation.received_bytes, length(observation.tail), chunk.byte_offset, length(chunk.bytes) "
-                "FROM capture_observation AS observation "
-                "JOIN capture_framing_incident AS incident ON incident.incident_id=observation.incident_id "
-                "JOIN capture_source AS source ON source.source_id=observation.source_id "
-                "LEFT JOIN capture_observation_chunk AS chunk "
-                "ON chunk.source_id=observation.source_id AND chunk.leg_generation=observation.leg_generation "
-                "WHERE incident.status='unresolved' "
-                "ORDER BY observation.source_id, observation.leg_generation, chunk.byte_offset"
-            ).fetchall()
-    except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise OperatorStatusError("framing evidence is unreadable") from error
-
-
-def _unresolved_conflict_rows(db: StateDB) -> list[sqlite3.Row]:
-    try:
-        with closing(db.open_connection(read_only=True)) as connection, db.access(connection):
-            return connection.execute(
-                _INCIDENT_SOURCES_CTE
-                + "SELECT DISTINCT conflict.source_id, conflict.chunk_ordinal, conflict.leg_generation, "
-                "conflict.absolute_byte_offset, length(conflict.bytes), conflict.reason "
-                "FROM capture_conflict AS conflict "
-                "JOIN incident_sources AS related ON related.source_id=conflict.source_id "
-                "JOIN capture_framing_incident AS incident ON incident.incident_id=related.incident_id "
-                "WHERE incident.status='unresolved' "
-                "ORDER BY conflict.source_id, conflict.absolute_byte_offset, conflict.chunk_ordinal"
-            ).fetchall()
-    except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise OperatorStatusError("framing conflict inventory is unreadable") from error
-
-
-def _decode_framing_row(row: sqlite3.Row) -> _FramingRow:
-    try:
-        (
-            incident_id,
-            source_id,
-            generation,
-            confirmed_damage,
-            encoded_source_start,
-            encoded_start,
-            count,
-            fault,
-            prefix_count,
-            received,
-            tail_size,
-            chunk_start,
-            chunk_size,
-        ) = cast(tuple[object, ...], row)
-    except ValueError as error:
-        raise OperatorStatusError("framing observation row is invalid") from error
-    if (
-        not isinstance(incident_id, str)
-        or not isinstance(source_id, str)
-        or type(generation) is not int
-        or type(confirmed_damage) is not int
-        or confirmed_damage not in (0, 1)
-    ):
-        raise OperatorStatusError("framing observation metadata is invalid")
-    if type(count) is not int or count <= 0 or (type(fault) is not int and fault is not None):
-        raise OperatorStatusError("framing observation metadata is invalid")
-    if type(prefix_count) is not int or not 0 <= prefix_count <= count:
-        raise OperatorStatusError("framing observation metadata is invalid")
-    if type(received) is not int or received < 0 or type(tail_size) is not int or not 0 <= tail_size < RECORD_SIZE:
-        raise OperatorStatusError("framing observation metadata is invalid")
-    try:
-        encoded_source_start = decode_uint64(cast(bytes, encoded_source_start))
-        encoded_start = decode_uint64(cast(bytes, encoded_start))
-    except (StateDBError, TypeError, ValueError) as error:
-        raise OperatorStatusError("framing observation READ_BEGIN is invalid") from error
-    if received < tail_size or (fault is not None and not 0 <= fault < received):
-        raise OperatorStatusError("framing observation byte extent is invalid")
-    if prefix_count * RECORD_SIZE > received - tail_size:
-        raise OperatorStatusError("framing observation prefix extent exceeds its READ")
-    tail_range = (received - tail_size, received) if tail_size else None
-    chunk_range = _framing_chunk_range(chunk_start, chunk_size, prefix_count, received, tail_size)
-    if encoded_start < encoded_source_start:
-        raise OperatorStatusError("framing observation READ_BEGIN precedes its source")
-    return _FramingRow(
-        incident_id,
-        source_id,
-        generation,
-        bool(confirmed_damage),
-        encoded_source_start,
-        encoded_start,
-        count,
-        fault,
-        prefix_count,
-        tail_range,
-        chunk_range,
-    )
-
-
-def _framing_chunk_range(
-    chunk_start: object, chunk_size: object, prefix_count: int, received: int, tail_size: int
-) -> tuple[int, int] | None:
-    if chunk_start is None and chunk_size is None:
-        chunk_range = None
-    elif type(chunk_start) is int and type(chunk_size) is int and chunk_size > 0:
-        chunk_range = (chunk_start, chunk_start + chunk_size)
-        if chunk_start < prefix_count * RECORD_SIZE or chunk_range[1] > received - tail_size:
-            raise OperatorStatusError("framing observation chunk extent is outside the READ")
-    else:
-        raise OperatorStatusError("framing observation chunk extent is invalid")
-    return chunk_range
-
-
-def _accumulate_framing_row(observations: dict[tuple[str, int], dict[str, object]], row: _FramingRow) -> None:
+def _accumulate_framing_row(observations: dict[tuple[str, int], dict[str, object]], row: FramingObservationRow) -> None:
     key = (row.source_id, row.leg_generation)
     observation: dict[str, object] | None = observations.get(key)
     read_begin = {"start_sequence": row.read_start, "packet_count": row.read_count}
@@ -630,135 +404,30 @@ def _append_range_json(ranges: list[dict[str, int]], start: int, end: int) -> No
         ranges.append({"start": start, "end": end})
 
 
-def _finish_conflict_summary(rows: list[sqlite3.Row]) -> list[dict[str, object]]:
-    summary: list[dict[str, object]] = []
-    for row in rows:
-        source_id, ordinal, generation, offset, size, reason = cast(tuple[object, ...], row)
-        if (
-            not isinstance(source_id, str)
-            or type(ordinal) is not int
-            or ordinal < 0
-            or type(generation) is not int
-            or generation < 0
-        ):
-            raise OperatorStatusError("framing conflict metadata is invalid")
-        if type(offset) is not int or offset < 0 or type(size) is not int or size <= 0 or not isinstance(reason, str):
-            raise OperatorStatusError("framing conflict metadata is invalid")
-        end = offset + size
-        summary.append(
-            {
-                "local_reference": {"source_id": source_id, "leg_generation": generation},
-                "chunk_ordinal": ordinal,
-                "source_relative_byte_ranges": [{"start": offset, "end": end}],
-                "retained_raw_bytes": size,
-                "reason": reason,
-            }
-        )
-    return summary
-
-
-def _ble_scan_incident_summary(db: StateDB) -> dict[str, object]:
-    incident = db.get(StateKind.BLE_SCAN_INCIDENT, "open")
-    history = db.get(StateKind.BLE_SCAN_INCIDENT, "history")
-    entries: object = history.get("entries", []) if history is not None else []
-    if not _is_list(entries):
-        raise OperatorStatusError("BLE scan incident history is invalid")
-    latest = entries[-1] if entries and _is_dict(entries[-1]) else {}
-    public_incident = project_ble_scan_incident(incident, history)
-    if incident is None:
-        return {
-            "active": False,
-            **(public_incident or {}),
-            "resolved_count": min(len(entries), 8),
-            "last_resolved_at": latest.get("resolved_at"),
+def _finish_conflict_summary(rows: tuple[FramingConflictRow, ...]) -> list[dict[str, object]]:
+    return [
+        {
+            "local_reference": {"source_id": row.source_id, "leg_generation": row.leg_generation},
+            "chunk_ordinal": row.chunk_ordinal,
+            "source_relative_byte_ranges": [{"start": row.byte_offset, "end": row.byte_offset + row.size}],
+            "retained_raw_bytes": row.size,
+            "reason": row.reason,
         }
-    context = incident.get("context")
-    if not _is_dict(context):
-        raise OperatorStatusError("BLE scan incident context is invalid")
-    diagnostics = incident.get("diagnostics")
-    bluez = diagnostics.get("bluez") if _is_dict(diagnostics) else None
-    hci = diagnostics.get("hci") if _is_dict(diagnostics) else None
-    return {
-        "active": True,
-        **(public_incident or {}),
-        "fault_category": "host_ble_receive_unavailable"
-        if context.get("reason") == "scan_silence"
-        else context.get("reason"),
-        "reason": context.get("reason"),
-        "active_seconds": context.get("active_seconds"),
-        "bleak_callbacks": context.get("bleak_callbacks"),
-        "last_callback_age_seconds": context.get("last_callback_age_seconds"),
-        "threshold_seconds": context.get("threshold_seconds"),
-        "bluez": _incident_diag_summary(bluez, ("powered", "discovering", "devices_count")),
-        "hci": _incident_diag_summary(hci, ("status", "failure", "counts")),
-        "resolved_count": min(len(entries), 8),
-        "last_resolved_at": latest.get("resolved_at"),
-    }
-
-
-def _incident_diag_summary(value: object, keys: tuple[str, ...]) -> dict[str, object]:
-    if not _is_dict(value):
-        return {"available": False}
-    result: dict[str, object] = {"available": value.get("available", value.get("status") == "available") is True}
-    for key in keys:
-        item = value.get(key)
-        if key in {"powered", "discovering"}:
-            result[key] = item if type(item) is bool else None
-        elif key == "devices_count":
-            result[key] = item if type(item) is int and item >= 0 else None
-        elif key == "counts" and _is_dict(item):
-            result[key] = {
-                name: count if type(count) is int and count >= 0 else None
-                for name in ("legacy_advertising", "extended_advertising", "hardware_error", "malformed")
-                if (count := item.get(name)) is not None
-            }
-        elif key in {"status", "failure"}:
-            result[key] = item[:64] if isinstance(item, str) else None
-    return result
-
-
-def _audio_custody_counts(db: StateDB) -> tuple[int, int]:
-    """Read held and resumable audio counts from one SQL snapshot."""
-    try:
-        with (
-            closing(db.open_connection(read_only=True)) as connection,
-            db.access(connection),
-            closing(
-                connection.execute(
-                    "SELECT (SELECT COUNT(*) FROM capture_source WHERE source_type='quarantine' "
-                    "AND lifecycle='blocked' AND block_reason IN (?, ?)), COUNT(*), COALESCE(MAX(committed_count), 0) "
-                    "FROM capture_source AS source WHERE source_type='attempt' "
-                    "AND lifecycle IN ('prepared','leg_prepared','receiving','interrupted') "
-                    "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody AS h "
-                    "WHERE h.source_id=source.source_id AND h.disposition='pending')",
-                    tuple(sorted(QUARANTINE_CUSTODY_HOLD_REASONS)),
-                )
-            ) as cursor,
-        ):
-            row = cast(sqlite3.Row | None, cursor.fetchone())
-    except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise OperatorStatusError("custody hold inventory is unreadable") from error
-    values = () if row is None else cast(tuple[object, ...], tuple(row))
-    if not values or any(type(value) is not int or value < 0 for value in values):
-        raise OperatorStatusError("custody hold inventory is invalid")
-    holds, attempts, saved = cast(tuple[int, int, int], values)
-    if attempts > 1:
-        raise OperatorStatusError("multiple unfinished captures block resume")
-    return holds, saved
+        for row in rows
+    ]
 
 
 def _read_dated_runtime_status(
-    db: StateDB, now: datetime | None, operational_status: dict[str, str], identity: OperationalIdentity
+    db: StateDB, now: datetime, operational_status: dict[str, str], identity: OperationalIdentity
 ) -> tuple[dict[str, object], int, dict[str, object], dict[str, object], datetime]:
     projection = read_runtime_status(db) or {}
-    custody_holds, saved = _audio_custody_counts(db)
+    custody = read_audio_custody_counts(db)
     audio_integrity = _audio_integrity_summary(db)
-    ble_scan_incident = _ble_scan_incident_summary(db)
-    generated = (now or datetime.now(UTC)).astimezone(UTC)
+    ble_scan_incident = read_ble_scan_incident_summary(db)
+    generated = now.astimezone(UTC)
     runtime = _project_runtime_status(projection, generated, operational_status, identity)
-    runtime["saved_unfinished_records"] = saved
-    return runtime, custody_holds, audio_integrity, ble_scan_incident, generated
+    runtime["saved_unfinished_records"] = custody.saved_records
+    return runtime, custody.holds, audio_integrity, ble_scan_incident, generated
 
 
 def _project_runtime_status(
@@ -820,7 +489,7 @@ def _project_runtime_status(
         "state": "transferring" if active else state,
         "updated_at": _iso(latest[0]) if latest else None,
         "updated_age_seconds": max(0, int((now - latest[0]).total_seconds())) if latest else None,
-        "transfer": _active_transfer(current) if active else None,
+        "transfer": project_active_transfer(current) if active else None,
     }
 
 
@@ -847,30 +516,6 @@ def _dated_projection(
     return datetime.fromisoformat(timestamp), cast(dict[str, object], value)
 
 
-def _decode_connection_rssi(row: dict[str, object]) -> tuple[datetime, int] | None:
-    if row.get("event") != "ble_link_rssi_observed":
-        return None
-    fields = row.get("fields")
-    if not _is_dict(fields):
-        raise OperatorStatusError("debug RSSI observation has invalid fields")
-    value = fields.get("rssi_dbm")
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise OperatorStatusError("debug RSSI observation has invalid rssi_dbm")
-    return _timestamp(row, "timestamp"), value
-
-
-def _newest_connection_rssi(
-    current: tuple[datetime, int] | None, candidate: tuple[datetime, int] | None
-) -> tuple[datetime, int] | None:
-    if candidate is None:
-        return current
-    if current is None or candidate[0] > current[0]:
-        return candidate
-    return current
-
-
 def _runtime_error(error: tuple[datetime, dict[str, object]] | None) -> dict[str, object] | None:
     if error is None:
         return None
@@ -884,42 +529,7 @@ def _runtime_error(error: tuple[datetime, dict[str, object]] | None) -> dict[str
     }
 
 
-def _debug_rows(path: Path) -> list[dict[str, object]]:
-    config = DEFAULT_CONFIG.observability.debug_log
-    _require_regular_file(path, max_bytes=config.max_bytes, label="debug journal")
-    try:
-        payload = path.read_bytes()
-    except OSError as error:
-        raise OperatorStatusError(f"debug journal is unreadable: {path.name}") from error
-    rows: list[dict[str, object]] = []
-    for line in payload.splitlines():
-        if len(line) > config.max_record_bytes:
-            raise OperatorStatusError(f"debug journal record exceeds configured size: {path.name}")
-        line = line.lstrip(b"\x00")
-        try:
-            value = cast(object, json.loads(line))
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
-            raise OperatorStatusError(f"debug journal contains malformed JSON: {path.name}") from error
-        if not _is_dict(value):
-            raise OperatorStatusError(f"debug journal record is not an object: {path.name}")
-        rows.append(cast(dict[str, object], value))
-    return rows
-
-
-def _decode_sync_progress(row: dict[str, object]) -> tuple[datetime, dict[str, object]] | None:
-    if row.get("event") != "sync_progress":
-        return None
-    timestamp = _timestamp(row, "timestamp")
-    fields = row.get("fields")
-    if not _is_dict(fields):
-        raise OperatorStatusError("debug sync progress has invalid fields")
-    progress = fields.get("progress")
-    if not _is_dict(progress):
-        raise OperatorStatusError("debug sync progress has invalid progress")
-    return timestamp, cast(dict[str, object], progress)
-
-
-def _active_transfer(progress: dict[str, object]) -> dict[str, object]:
+def project_active_transfer(progress: dict[str, object]) -> dict[str, object]:
     completed = progress.get("records_completed")
     total = progress.get("records_total")
     fraction = completed / total if isinstance(completed, int) and isinstance(total, int) and total > 0 else None
@@ -1091,81 +701,6 @@ def _accumulate_clock_correction(accumulator: _QualityAccumulator, event: _Quali
         accumulator.last_clock_correction = (event.timestamp, drift)
 
 
-def _quality_rows(root: Path) -> list[dict[str, object]]:
-    if not _path_exists(root, "collector root"):
-        return []
-    _require_regular_directory(root)
-    config = DEFAULT_CONFIG.observability.quality_metrics
-    paths = [root / f"{config.file_name}.{index}" for index in range(config.backup_count, 0, -1)]
-    paths.append(root / config.file_name)
-    rows: list[dict[str, object]] = []
-    for path in paths:
-        if not _path_exists(path, "quality journal"):
-            continue
-        rows.extend(_read_quality_rows(path, config.max_bytes, config.max_record_bytes))
-    return rows
-
-
-def _read_quality_rows(path: Path, max_bytes: int, max_record_bytes: int) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for line in _quality_lines(path, max_bytes):
-        if len(line) > max_record_bytes:
-            raise OperatorStatusError(f"quality journal record exceeds configured size: {path.name}")
-        rows.append(_decode_quality_row(line, path))
-    return rows
-
-
-def _quality_lines(path: Path, max_bytes: int) -> list[bytes]:
-    _require_regular_file(path, max_bytes=max_bytes)
-    try:
-        payload = path.read_bytes()
-    except OSError as error:
-        raise OperatorStatusError(f"quality journal is unreadable: {path.name}") from error
-    if len(payload) > max_bytes:
-        raise OperatorStatusError(f"quality journal exceeds configured size: {path.name}")
-    return payload.splitlines()
-
-
-def _decode_quality_row(line: bytes, path: Path) -> dict[str, object]:
-    try:
-        value = cast(object, json.loads(line))
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise OperatorStatusError(f"quality journal contains malformed JSON: {path.name}") from error
-    if not _is_dict(value):
-        raise OperatorStatusError(f"quality journal record is not an object: {path.name}")
-    return cast(dict[str, object], value)
-
-
-def _path_exists(path: Path, label: str) -> bool:
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
-    except OSError as error:
-        raise OperatorStatusError(f"{label} is unavailable: {path.name}") from error
-    return True
-
-
-def _require_regular_directory(path: Path) -> None:
-    try:
-        mode = path.lstat().st_mode
-    except OSError as error:
-        raise OperatorStatusError("collector root is unavailable") from error
-    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-        raise OperatorStatusError("collector root must be a regular directory")
-
-
-def _require_regular_file(path: Path, *, max_bytes: int, label: str = "quality journal") -> None:
-    try:
-        state = path.lstat()
-    except OSError as error:
-        raise OperatorStatusError(f"{label} is unavailable: {path.name}") from error
-    if not stat.S_ISREG(state.st_mode):
-        raise OperatorStatusError(f"{label} must be a regular file: {path.name}")
-    if state.st_size > max_bytes:
-        raise OperatorStatusError(f"{label} exceeds configured size: {path.name}")
-
-
 def _decode_quality_event(row: dict[str, object]) -> _QualityEvent:
     timestamp = validate_quality_event(row)
     event = cast(str, row["event"])
@@ -1213,24 +748,6 @@ def _decode_loss(row: dict[str, object], timestamp: datetime) -> _QualityEvent:
 def _decode_clock_correction(row: dict[str, object], timestamp: datetime) -> _QualityEvent:
     drift = cast(int | float, row["drift_seconds"])
     return _QualityEvent("clock_correction", timestamp, drift_seconds=float(drift))
-
-
-def _timestamp(row: dict[str, object], key: str) -> datetime:
-    raw = _require_string(row, key)
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError as error:
-        raise OperatorStatusError(f"quality journal event has invalid {key}") from error
-    if parsed.tzinfo is None:
-        raise OperatorStatusError(f"quality journal event has naive {key}")
-    return parsed.astimezone(UTC)
-
-
-def _require_string(row: dict[str, object], key: str) -> str:
-    value = row.get(key)
-    if not isinstance(value, str) or not value:
-        raise OperatorStatusError(f"quality journal event has invalid {key}")
-    return value
 
 
 def _iso(value: datetime | None) -> str | None:

@@ -24,7 +24,13 @@ from omi_collector.capture.adapters.internal_audio_store import CaptureSource
 from omi_collector.capture.adapters.opportunistic_runtime import OpportunisticRuntime
 from omi_collector.capture.adapters.staging_contract import AttemptDescriptor, StagingError
 from omi_collector.capture.adapters.staging_writer import StagingWriter
-from omi_collector.capture.application.batch_reconciliation import BatchReconciler, CursorConsistencyError
+from omi_collector.capture.application.batch_machine import CursorAction
+from omi_collector.capture.application.batch_reconciliation import (
+    BatchReconciler,
+    ConcurrentAdvanceError,
+    CursorConsistencyError,
+    classify_advance_cursor,
+)
 from omi_collector.capture.application.collector import (
     CollectionResult,
     CollectorTimeoutError,
@@ -2010,3 +2016,13 @@ async def test_finalize_propagates_checkpoint_error_without_retry(
         monkeypatch.setattr(loop, "time", original_time)
         await _close_real_writers(runtime)
         await session.close()
+
+
+def test_classify_advance_cursor_returns_cursor_action_directly() -> None:
+    assert classify_advance_cursor(RingInfo(10, 12, 100, 0, RECORD_SIZE), 10, 12) is CursorAction.REPEAT
+    assert classify_advance_cursor(RingInfo(12, 12, 100, 0, RECORD_SIZE), 10, 12) is CursorAction.CONFIRMED
+    assert classify_advance_cursor(RingInfo(13, 13, 100, 0, RECORD_SIZE), 10, 12) is CursorAction.AHEAD
+    assert classify_advance_cursor(RingInfo(9, 12, 100, 0, RECORD_SIZE), 10, 12) is CursorAction.REGRESSED
+    assert classify_advance_cursor(RingInfo(10, 11, 100, 0, RECORD_SIZE), 10, 12) is CursorAction.EXPIRED
+    with pytest.raises(ConcurrentAdvanceError):
+        classify_advance_cursor(RingInfo(13, 12, 100, 0, RECORD_SIZE), 10, 12)

@@ -20,9 +20,9 @@ from hypothesis import strategies as st
 from omi_collector.capture.adapters.ble_scan_health_store import BleScanIncidentStore, ScanDiagnosticsFacade
 from omi_collector.capture.adapters.clock_state_store import ClockStateStore
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError, StateTransaction
-from omi_collector.capture.adapters.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 from omi_collector.capture.application.ble_scan_health import ScanHealthMonitor, ScanIncidentContext
 from omi_collector.capture.domain.clock_state import ClockIntent, ClockRange
+from omi_collector.capture.domain.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 from test_fsm_scan_model import Diagnostics
 
 

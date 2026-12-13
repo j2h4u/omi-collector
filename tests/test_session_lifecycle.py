@@ -61,7 +61,6 @@ from omi_collector.capture.application.ring_transport import (
     RingTransportUnavailableError,
 )
 from omi_collector.capture.application.session_lifecycle import (
-    ActivityEvent,
     InfoReader,
     OpportunisticOptions,
     RetryPolicy,
@@ -69,14 +68,20 @@ from omi_collector.capture.application.session_lifecycle import (
     SessionLifecycleCallbacks,
     SessionLifecycleRun,
     SessionPhaseState,
-    StorageNotReadySessionError,
-    bounded,
-    exit_context,
     recoverable_session_outcome,
-    report_session_error,
+)
+from omi_collector.capture.application.session_policy import (
+    ActivityEvent,
+    StorageNotReadySessionError,
     session_retry_outcome,
+    storage_not_ready_ack,
     storage_not_ready_delay,
     validate_policy,
+)
+from omi_collector.capture.application.session_reporting import (
+    bounded,
+    exit_context,
+    report_session_error,
 )
 from omi_collector.capture.application.storage_fault import (
     FatalInternalAudioStorageError,
@@ -1530,8 +1535,8 @@ def test_only_known_read_and_advance_wrappers_find_storage_ack() -> None:
     wrappers[1].__cause__ = acknowledgement
     wrappers[2].__cause__ = acknowledgement
 
-    assert all(session_lifecycle._storage_not_ready_ack(error) is acknowledgement for error in wrappers)
-    assert session_lifecycle._storage_not_ready_ack(RuntimeError("status 9")) is None
+    assert all(storage_not_ready_ack(error) is acknowledgement for error in wrappers)
+    assert storage_not_ready_ack(RuntimeError("status 9")) is None
 
 
 def _storage_fault_lifecycle(

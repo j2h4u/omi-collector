@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from omi_collector.capture.adapters import ready_bundles as ready
+from omi_collector.capture.adapters import ready_custody, ready_ledger, ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.domain.clock_state import ClockState
@@ -47,30 +48,30 @@ def _physical_entry() -> dict[str, object]:
 
 def test_physical_ledger_rejects_sequence_claims_and_duplicate_emitted_bytes() -> None:
     first = _physical_entry()
-    assert ready._valid_ledger_entry("0" * 64, first)
+    assert ready_ledger.valid_ledger_entry("0" * 64, first)
     invalid = {**first, "next_sequence": 123}
-    assert not ready._valid_ledger_entry("0" * 64, invalid)
+    assert not ready_ledger.valid_ledger_entry("0" * 64, invalid)
     second = deepcopy(first)
     second["state"] = "retired"
     with pytest.raises(ready.ReadyBundleError, match="overlaps"):
-        ready._validate_ledger_entries({"0" * 64: first, "1" * 64: second})
+        ready_ledger.validate_ledger_entries({"0" * 64: first, "1" * 64: second})
     second["spans"] = [{"byte_start": 445, "byte_end": 889, "sha256": "3" * 64}]
     second["seams"] = []
     with pytest.raises(ready.ReadyBundleError, match="overlaps"):
-        ready._validate_ledger_entries({"0" * 64: first, "1" * 64: second})
+        ready_ledger.validate_ledger_entries({"0" * 64: first, "1" * 64: second})
     second["spans"] = [{"byte_start": 447, "byte_end": 891, "sha256": "3" * 64}]
-    ready._validate_ledger_entries({"0" * 64: first, "1" * 64: second})
+    ready_ledger.validate_ledger_entries({"0" * 64: first, "1" * 64: second})
     second["source_sha256"] = "9" * 64
     with pytest.raises(ready.ReadyBundleError, match="identity conflicts"):
-        ready._validate_ledger_entries({"0" * 64: first, "1" * 64: second})
+        ready_ledger.validate_ledger_entries({"0" * 64: first, "1" * 64: second})
 
 
 def _convert_fixture(db: StateDB, artifact: ready.ReadyBundleResult) -> dict[str, object]:
     old = db.get(StateKind.READY_PUBLICATION, artifact.bundle_id)
     assert old is not None
-    row = next(row for row in ready._v2_replay_proof_rows(db) if row[0] == artifact.bundle_id)
-    proof = ready._parse_v2_active_proof_row(row, artifact.bundle_id)
-    projection = ready._v2_descriptor_basis(proof.descriptor)[3]
+    row = next(row for row in ready_custody.v2_replay_proof_rows(db) if row[0] == artifact.bundle_id)
+    proof = ready_custody.parse_v2_active_proof_row(row, artifact.bundle_id)
+    projection = ready_custody.v2_descriptor_basis(proof.descriptor)[3]
     entry = {
         key: old[key]
         for key in (
@@ -113,8 +114,8 @@ def _convert_fixture(db: StateDB, artifact: ready.ReadyBundleResult) -> dict[str
             },
         }
     )
-    encoded = ready._canonical(descriptor)
-    content = ready._V2ProofContent(
+    encoded = ready_ledger.canonical_json(descriptor)
+    content = ready_storage.V2ProofContent(
         artifact.bundle_id,
         proof.order,
         proof.audio_sha256,
@@ -138,7 +139,7 @@ def _convert_fixture(db: StateDB, artifact: ready.ReadyBundleResult) -> dict[str
         )
         connection.execute(
             "UPDATE ready_replay_proof SET immutable_metadata=?,proof_content_sha256=? WHERE bundle_id=?",
-            (encoded, ready._v2_proof_content_sha256(content), artifact.bundle_id),
+            (encoded, ready_storage.v2_proof_content_sha256(content), artifact.bundle_id),
         )
     return entry
 
@@ -153,7 +154,7 @@ def test_physical_proof_rejects_changed_ledger_lineage(tmp_path: Path) -> None:
         entry = _convert_fixture(db, artifact)
         db.put(StateKind.READY_PUBLICATION, artifact.bundle_id, {**entry, "source_sha256": "9" * 64})
         with pytest.raises(ready.ReadyDurabilityFatalError, match="active v2 replay proof is corrupt"):
-            ready._v2_ready_custody(root, db)
+            ready_custody.v2_ready_custody(root, db)
         assert artifact.path.exists()
     finally:
         store.close()
@@ -178,7 +179,7 @@ def test_physical_ready_ack_preserves_raw_custody_and_resumes_after_crash(
                 "FROM capture_source WHERE source_id=?",
                 ("a" * 32,),
             )
-        cache = ready._v2_ready_custody(root, db)
+        cache = ready_custody.v2_ready_custody(root, db)
         assert cache.custody.active == () and artifact.bundle_id in cache.custody.proofs
         checkpoint = _checkpoint(tmp_path, [{"id": artifact.bundle_id, "audio_sha256": "0" * 64}])
         with pytest.raises(ready.ReadyBundleError, match="not a published artifact"):
@@ -197,7 +198,9 @@ def test_physical_ready_ack_preserves_raw_custody_and_resumes_after_crash(
         )
         if crash:
             with monkeypatch.context() as patch:
-                patch.setattr(ready, "_remove_v2_artifact", lambda *_args: (_ for _ in ()).throw(OSError("crash")))
+                patch.setattr(
+                    ready_storage, "remove_v2_artifact", lambda *_args: (_ for _ in ()).throw(OSError("crash"))
+                )
                 with pytest.raises(OSError, match="crash"):
                     ready.retire_acknowledged_public_audio_v2(root, db, checkpoint)
         else:

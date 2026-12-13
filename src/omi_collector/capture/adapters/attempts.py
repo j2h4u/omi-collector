@@ -60,7 +60,7 @@ class DurableSqliteSeal:
     raw_sha256: str
 
 
-def _durable_prefix(source: CaptureSource, state_db: StateDB) -> DurablePrefix:
+def durable_prefix(source: CaptureSource, state_db: StateDB) -> DurablePrefix:
     with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
         row = cast(
             tuple[object, object, object] | None,
@@ -112,7 +112,7 @@ class SqliteAttemptInspection:
 
     @property
     def durable_prefix(self) -> DurablePrefix:
-        return _durable_prefix(self._source, self._state_db)
+        return durable_prefix(self._source, self._state_db)
 
     def recover(self) -> Recovery:
         source = self._source
@@ -164,7 +164,7 @@ class SqliteStagedAttempt:
 
     @property
     def durable_prefix(self) -> DurablePrefix:
-        return _durable_prefix(self.source, self._audio_store.state_db)
+        return durable_prefix(self.source, self._audio_store.state_db)
 
     def source_page(self, after_ordinal: int = -1, limit: int = 128) -> AudioSourcePage:
         """Read one bounded, short-lived page for the publication adapter."""

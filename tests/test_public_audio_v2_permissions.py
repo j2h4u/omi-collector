@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -115,13 +115,13 @@ def test_existing_v2_artifact_permission_damage_fails_closed_before_hashing(
     expected_bytes = _artifact_bytes(artifact.path)
     expected_state = _durable_state(database)
     digest_calls: list[Path] = []
-    original_digest = ready_bundles._digest
+    original_digest = ready_storage.digest
 
     def observed_digest(path: Path) -> str:
         digest_calls.append(path)
         return original_digest(path)
 
-    monkeypatch.setattr(ready_bundles, "_digest", observed_digest)
+    monkeypatch.setattr(ready_storage, "digest", observed_digest)
     with pytest.raises(ReadyBundleError, match="operator access"):
         finalize_public_audio_v2(store, (), ready, _options())
 
@@ -197,13 +197,13 @@ def test_interrupted_destination_permission_damage_fails_closed_on_restart(
     expected_bytes = _artifact_bytes(destination)
     expected_state = _durable_state(database)
     digest_calls: list[Path] = []
-    original_digest = ready_bundles._digest
+    original_digest = ready_storage.digest
 
     def observed_digest(path: Path) -> str:
         digest_calls.append(path)
         return original_digest(path)
 
-    monkeypatch.setattr(ready_bundles, "_digest", observed_digest)
+    monkeypatch.setattr(ready_storage, "digest", observed_digest)
     with (
         InternalAudioStore(StateDB(database.path)) as restarted,
         pytest.raises(ReadyBundleError, match="operator access"),

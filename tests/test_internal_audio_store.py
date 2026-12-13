@@ -15,16 +15,22 @@ from omi_collector.capture.adapters import collector_state_db, internal_audio_st
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError, StateKind, install_audio_schema
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_RECORD_SIZE,
+    CaptureRecord,
+    CaptureSource,
     CaptureSourceIntegrityError,
     CaptureSourceReadError,
     CaptureTail,
     DrainCheckpoint,
     InternalAudioStore,
     InternalAudioStoreError,
+    TailConflict,
+    TailDecision,
     authenticate_capture_source,
+    authenticated_record_bytes,
     capture_space_requirement,
     decode_uint64,
     encode_uint64,
+    resolve_tail_decision,
     validate_source_stream,
 )
 from omi_collector.capture.adapters.staging_contract import FatalInternalAudioStorageError
@@ -1467,3 +1473,72 @@ def test_publication_ledger_and_typed_cursor_share_one_atomic_transaction(tmp_pa
                 ]
                 == 3
             )
+
+
+def test_resolve_tail_decision_is_pure_and_reports_replay_needs_and_conflicts() -> None:
+    source_id = "a" * 32
+    source = CaptureSource(
+        source_id=source_id,
+        source_type="attempt",
+        lifecycle="receiving",
+        sequence_start=0,
+        sequence_limit=10,
+        prepared_start=0,
+        prepared_count=10,
+        read_begin_start=0,
+        read_begin_count=10,
+        current_leg_generation=1,
+        current_leg_start=0,
+        current_leg_count=10,
+        committed_count=2,
+        committed_sha256="0" * 64,
+        closure_frontier=None,
+    )
+    first = _record(10, 1)
+    second = _record(11, 2)
+    third = _record(12, 3)
+
+    replay_tail = CaptureTail(1, 1, AUDIO_RECORD_SIZE + 8, AUDIO_RECORD_SIZE, second[:8])
+    assert resolve_tail_decision(source, None, replay_tail, ()) == TailDecision(needs_replay_ordinal=1)
+    assert resolve_tail_decision(source, None, replay_tail, (), replay_record=second) == TailDecision(desired=None)
+    assert resolve_tail_decision(source, None, replay_tail, (), replay_record=first) == TailDecision(
+        conflict=TailConflict(
+            AUDIO_RECORD_SIZE,
+            first,
+            "completed record conflicts with accepted tail",
+        )
+    )
+
+    previous = CaptureTail(1, 2, 2 * AUDIO_RECORD_SIZE + 4, 2 * AUDIO_RECORD_SIZE, third[:4])
+    longer = CaptureTail(1, 2, 2 * AUDIO_RECORD_SIZE + 8, 2 * AUDIO_RECORD_SIZE, third[:8])
+    mismatched = CaptureTail(1, 2, 2 * AUDIO_RECORD_SIZE + 8, 2 * AUDIO_RECORD_SIZE, b"z" * 8)
+    assert resolve_tail_decision(source, previous, longer, ()) == TailDecision(desired=longer)
+    assert resolve_tail_decision(source, previous, mismatched, ()) == TailDecision(
+        conflict=TailConflict(
+            2 * AUDIO_RECORD_SIZE,
+            b"z" * 8,
+            "replayed tail conflicts with accepted bytes",
+        )
+    )
+
+    appended = (CaptureRecord(source_id, 2, 12, third[4:]),)
+    assert resolve_tail_decision(source, previous, None, appended) == TailDecision(desired=None)
+    bad_appended = (CaptureRecord(source_id, 2, 99, b"z" * 440),)
+    assert resolve_tail_decision(source, previous, None, bad_appended) == TailDecision(
+        conflict=TailConflict(
+            2 * AUDIO_RECORD_SIZE,
+            bad_appended[0].raw_bytes,
+            "completed record conflicts with accepted tail",
+        )
+    )
+
+
+def test_public_authenticated_record_bytes_and_prefix_digest(tmp_path: Path) -> None:
+    first, second = _record(20, 4), _record(21, 5)
+    assert authenticated_record_bytes(0, 20, first[4:], 0) == first
+    db = StateDB(tmp_path / "state.sqlite3")
+    with InternalAudioStore(db) as store:
+        source_id = _source(store, limit=2)
+        store.commit_drain(source_id, 0, [first, second], DrainCheckpoint(1))
+        assert store.prefix_digest(source_id, 1) == hashlib.sha256(first).hexdigest()
+        assert store.prefix_digest(source_id, 2) == hashlib.sha256(first + second).hexdigest()

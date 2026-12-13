@@ -30,6 +30,10 @@ def test_default_config_is_hierarchical_and_immutable() -> None:
     assert DEFAULT_CONFIG.presence.absence_seconds == 60.0
     assert DEFAULT_CONFIG.presence.scan_recheck_seconds == 300.0
     assert DEFAULT_CONFIG.presence.scan_silence_seconds == 15.0
+    assert DEFAULT_CONFIG.presence.scan_window_seconds == 25
+    assert isinstance(DEFAULT_CONFIG.presence.scan_window_seconds, int)
+    assert DEFAULT_CONFIG.presence.scan_pause_seconds == 35
+    assert isinstance(DEFAULT_CONFIG.presence.scan_pause_seconds, int)
     assert DEFAULT_CONFIG.presence.drain_cooldown_seconds == 900.0
     assert DEFAULT_CONFIG.presence.arrival_stability_seconds == 30.0
     assert DEFAULT_CONFIG.presence.arrival_max_gap_seconds == 10.0
@@ -90,6 +94,7 @@ def test_retired_close_timeout_config_key_fails_fast(factory: type[object]) -> N
     [
         (PresenceConfig, "absence_seconds", 0.0),
         (PresenceConfig, "scan_silence_seconds", 0.0),
+        (PresenceConfig, "scan_window_seconds", 0),
         (RetryConfig, "max_storage_not_ready_responses", 0),
         (TransferConfig, "info_timeout_seconds", 0.0),
         (MemoryConfig, "arena_max_bytes", 0),
@@ -240,3 +245,9 @@ def test_scan_cancellation_bounds_allow_equal_endpoints_and_reject_reversal() ->
 def test_path_components_reject_surrounding_whitespace(factory: type[object], field: str) -> None:
     with pytest.raises(ValueError):
         factory(**{field: " safe-name "})  # type: ignore[operator]
+
+
+def test_scan_pause_seconds_allows_zero_and_rejects_negative() -> None:
+    assert PresenceConfig(scan_pause_seconds=0).scan_pause_seconds == 0
+    with pytest.raises(ValueError, match="non-negative"):
+        PresenceConfig(scan_pause_seconds=-1)

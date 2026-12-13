@@ -15,8 +15,8 @@ or equivalence proof is claimed. Invalid transitions are covered by clock tests.
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from omi_collector.capture.adapters.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 from omi_collector.capture.domain.clock_state import ClockIntent, ClockRange, ClockState
+from omi_collector.capture.domain.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 
 
 @settings(max_examples=40, deadline=None)

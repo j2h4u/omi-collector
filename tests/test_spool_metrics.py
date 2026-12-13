@@ -8,7 +8,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector import spool_metrics
 from omi_collector.capture.adapters.clock_state_store import ClockStateStore
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.firmware_observations import FirmwareObservationStore
@@ -124,7 +124,7 @@ def test_v2_metrics_count_physical_records_and_gaps_without_opening_public_files
     original_open = Path.open
     original_read_bytes = Path.read_bytes
     original_read_text = Path.read_text
-    original_read_ledger = ready_bundles._read_ledger
+    original_read_ledger = spool_metrics.read_ledger
     ledger_reads = 0
 
     def count_ledger_reads(state_db: StateDB) -> dict[str, object]:
@@ -152,7 +152,7 @@ def test_v2_metrics_count_physical_records_and_gaps_without_opening_public_files
     monkeypatch.setattr(Path, "open", guarded_open)
     monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
     monkeypatch.setattr(Path, "read_text", guarded_read_text)
-    monkeypatch.setattr(ready_bundles, "_read_ledger", count_ledger_reads)
+    monkeypatch.setattr(spool_metrics, "read_ledger", count_ledger_reads)
 
     metrics = collect_spool_metrics(ready, state_db=database).current_window
 
@@ -357,7 +357,7 @@ def test_mixed_physical_and_numbered_ready_status_does_not_invent_gap(
 ) -> None:
     from datetime import UTC, datetime
 
-    from omi_collector.capture.adapters import ordered_payloads
+    from omi_collector.capture.adapters import historical_reconciliation
     from omi_collector.capture.adapters.ordered_physical_plan import publish_next_ordered_physical
     from omi_collector.operator_status import collect_operator_status
     from test_operator_status import _layout
@@ -369,7 +369,7 @@ def test_mixed_physical_and_numbered_ready_status_does_not_invent_gap(
     layout.publication.root.mkdir(parents=True)
     layout.publication.root.chmod(0o2750)
     db = status_state_db(layout)
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     with InternalAudioStore(db) as store:
         first = _v2_source(store, "d" * 32, 100, (_record(1),))
         assert finalize_public_audio_v2(store, (first,), layout.publication.root, _options(ClockState(), 101)).published

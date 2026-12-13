@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore, InternalAudioStoreError
 from omi_collector.capture.adapters.ready_bundles import (
@@ -16,6 +16,7 @@ from omi_collector.capture.adapters.ready_bundles import (
     finalize_public_audio_v2,
     publication_contract_state,
 )
+from omi_collector.capture.adapters.ready_storage import sql_one
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
 from test_public_audio_v2_recovery import _options, _ready_root, _source
 
@@ -25,7 +26,7 @@ def test_scratch_failure_preserves_accepted_cohort_for_retry(tmp_path: Path, mon
     store = InternalAudioStore(database)
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._proof_page_scratch
+    original = ready_storage.proof_page_scratch
 
     @contextmanager
     def fail_scratch(records: Iterable[bytes], *, record_count: int) -> Iterator[tuple[bytes, sqlite3.Connection]]:
@@ -36,18 +37,18 @@ def test_scratch_failure_preserves_accepted_cohort_for_retry(tmp_path: Path, mon
             yield scratch
 
     try:
-        monkeypatch.setattr(ready_bundles, "_proof_page_scratch", fail_scratch)
+        monkeypatch.setattr(ready_storage, "proof_page_scratch", fail_scratch)
         with pytest.raises(RuntimeError, match="scratch failed"):
             finalize_public_audio_v2(store, (source,), ready, _options())
         with closing(database.open_connection(read_only=True)) as connection:
-            assert ready_bundles._sql_one(connection.execute("SELECT lifecycle,cursor FROM publication_cohort")) == (
+            assert sql_one(connection.execute("SELECT lifecycle,cursor FROM publication_cohort")) == (
                 "accepted",
                 0,
             )
             assert connection.execute("SELECT count(*) FROM ready_v2_output_stage").fetchone()[0] == 0
             assert connection.execute("SELECT count(*) FROM ready_replay_proof").fetchone()[0] == 0
         assert publication_contract_state(database).next_public_order == 0
-        monkeypatch.setattr(ready_bundles, "_proof_page_scratch", original)
+        monkeypatch.setattr(ready_storage, "proof_page_scratch", original)
         assert len(finalize_public_audio_v2(store, (source,), ready, _options()).published) == 1
         assert publication_contract_state(database).next_public_order == 1
     finally:
@@ -69,7 +70,7 @@ def test_reservation_rechecks_durable_guards_after_proof_preparation(
     store = InternalAudioStore(database)
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._proof_page_scratch
+    original = ready_storage.proof_page_scratch
 
     @contextmanager
     def change_durable_state(
@@ -97,11 +98,11 @@ def test_reservation_rechecks_durable_guards_after_proof_preparation(
             yield scratch
 
     try:
-        monkeypatch.setattr(ready_bundles, "_proof_page_scratch", change_durable_state)
+        monkeypatch.setattr(ready_storage, "proof_page_scratch", change_durable_state)
         with pytest.raises(ReadyBundleError, match=message):
             finalize_public_audio_v2(store, (source,), ready, _options())
         with closing(database.open_connection(read_only=True)) as connection:
-            assert ready_bundles._sql_one(connection.execute("SELECT lifecycle,cursor FROM publication_cohort")) == (
+            assert sql_one(connection.execute("SELECT lifecycle,cursor FROM publication_cohort")) == (
                 "accepted",
                 int(condition == "cursor"),
             )
@@ -162,7 +163,7 @@ def test_reservation_streams_each_normalized_record_once_into_proof(
     store = InternalAudioStore(database)
     ready = _ready_root(tmp_path)
     sources = (_source(store, "a" * 32, 10, count=128), _source(store, "b" * 32, 138))
-    original = ready_bundles._proof_page_scratch
+    original = ready_storage.proof_page_scratch
     passes = 0
     records_seen = 0
     digest = sha256()
@@ -181,7 +182,7 @@ def test_reservation_streams_each_normalized_record_once_into_proof(
             yield scratch
 
     try:
-        monkeypatch.setattr(ready_bundles, "_proof_page_scratch", observe_scratch)
+        monkeypatch.setattr(ready_storage, "proof_page_scratch", observe_scratch)
         assert len(finalize_public_audio_v2(store, sources, ready, _options(frontier=139)).published) == 1
         assert (passes, records_seen) == (1, 129)
         with closing(database.open_connection(read_only=True)) as connection:

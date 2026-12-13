@@ -145,7 +145,7 @@ def seed_legacy_terminal(store: StagingStore, source_id: str, reason: str) -> No
     from omi_collector.capture.adapters import quarantine
 
     now = quarantine._wall_clock_ns()
-    deadline = now + int(store._filesystem._terminal_retention_seconds * 1_000_000_000)
+    deadline = now + int(store._filesystem.terminal_retention_seconds * 1_000_000_000)
     with closing(store.state_db.open_connection()) as connection:
         connection.execute(
             "UPDATE capture_source SET quarantine_disposition='unprocessable', terminal_reason=?, "

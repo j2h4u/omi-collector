@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from typing import cast
 
 from ..domain.ring_protocol import RECORD_SIZE
-from . import ready_bundles as ready
 from .collector_state_db import StateDB, StateKind
 from .internal_audio_store import InternalAudioStore
-from .ordered_boundary import _ledger, _markers
-from .ordered_full_replay import completed_ordered_replays, read_ordered_replay_receipt
+from .ordered_custody_queries import ordered_ledger, published_markers, read_ordered_replay_receipt, state_document
+from .ordered_full_replay import completed_ordered_replays, ordered_replay_handed_off
 from .ordered_payloads import ordered_physical_predecessor
+from .physical_continuation import completed_physical_continuation
 from .physical_source import authenticate_source
+from .ready_ledger import source_lineage
+from .ready_storage import TYPED_PAGE_MAX
 from .sqlite_compaction import mark_retirement_compaction_pending
 
 
@@ -30,13 +31,14 @@ class _PhysicalRetirement:
     cursor: int
 
 
-def _successor(
+def ordered_successor(
     connection: sqlite3.Connection,
     artifact: str,
     marker_id: str,
     entries: dict[str, dict[str, object]],
     markers: dict[str, tuple[str, dict[str, object]]],
 ) -> str | None:
+    """Return the unique ordered successor artifact when durability handoff is established."""
     entry = entries[artifact]
     order = cast(int, entry["order"])
     if sum(value.get("order") == order for value in entries.values()) != 1:
@@ -59,15 +61,7 @@ def _successor(
                 ordered_physical_predecessor(connection, successor)
                 return successor
         return None
-    row = cast(
-        tuple[str] | None,
-        connection.execute(
-            "SELECT payload FROM state WHERE kind=? AND id=?", (StateKind.ORDERED_SUCCESSOR.value, marker_id)
-        ).fetchone(),
-    )
-    if row is None:
-        return None
-    receipt = cast(object, json.loads(row[0]))
+    receipt = state_document(connection, StateKind.ORDERED_SUCCESSOR, marker_id)
     return successor if receipt == {"physical_artifact": artifact, "successor_artifact": successor} else None
 
 
@@ -84,7 +78,7 @@ def _candidate(
     if "ordering" not in marker or entries[artifact].get("state") != "retired":
         return None
     predecessor = ordered_physical_predecessor(connection, artifact)
-    successor = _successor(connection, artifact, marker_id, entries, markers)
+    successor = ordered_successor(connection, artifact, marker_id, entries, markers)
     if successor is None:
         return None
     completed_ordered_replays(connection)
@@ -96,7 +90,7 @@ def _candidate(
         marker_id,
         artifact,
         successor,
-        predecessor.byte_count // 444,
+        predecessor.byte_count // RECORD_SIZE,
         predecessor.source_sha256,
         0,
     )
@@ -110,8 +104,6 @@ def _anchored_candidate(
     marker: dict[str, object],
     entry: dict[str, object],
 ) -> _PhysicalRetirement | None:
-    from .physical_continuation import completed_physical_continuation
-
     seams = entry.get("seams")
     if entry.get("state") != "retired" or "ordering" in marker or not isinstance(seams, list):
         return None
@@ -136,7 +128,7 @@ def _anchored_candidate(
         marker_id,
         artifact,
         cast(str, receipt["last_artifact_id"]),
-        cast(int, entry["source_bytes"]) // 444,
+        cast(int, entry["source_bytes"]) // RECORD_SIZE,
         cast(str, entry["source_sha256"]),
         0,
     )
@@ -178,15 +170,9 @@ def _retirement_for_source(
     )
     if residue is None or residue[0] != 0:
         return None
-    row = cast(
-        tuple[str] | None,
-        connection.execute(
-            "SELECT payload FROM state WHERE kind=? AND id=?", (StateKind.ORDERED_RETIREMENT.value, source_id)
-        ).fetchone(),
-    )
+    value = state_document(connection, StateKind.ORDERED_RETIREMENT, source_id)
     cursor = 0
-    if row is not None:
-        value = cast(object, json.loads(row[0]))
+    if value is not None:
         if not isinstance(value, dict):
             raise ValueError("ordered retirement receipt is invalid")
         data = cast(dict[str, object], value)
@@ -202,54 +188,6 @@ def _retirement_for_source(
     if type(cursor) is not int or not 0 <= cursor <= count:
         raise ValueError("ordered retirement cursor is invalid")
     return _PhysicalRetirement(source_id, marker_id, artifact, successor, count, source_sha256, cursor)
-
-
-def _numbered_replay_successor(
-    connection: sqlite3.Connection, data: dict[str, object], artifact: str, successor: str, entry: dict[str, object]
-) -> bool:
-    row = cast(
-        tuple[str] | None,
-        connection.execute(
-            "SELECT payload FROM state WHERE kind=? AND id=?",
-            (StateKind.ORDERED_REPLAY_SUCCESSOR.value, data["source_id"]),
-        ).fetchone(),
-    )
-    if row is None or json.loads(row[0]) != {"predecessor_artifact": artifact, "successor_artifact": successor}:
-        return False
-    lineage = ready.source_lineage(entry)
-    return bool(lineage) and lineage[0][0] > cast(int, data["source_start"])
-
-
-def ordered_replay_handed_off(connection: sqlite3.Connection, data: dict[str, object]) -> bool:
-    """Prove that a replay's predecessor and a later physical READY survive ACK."""
-    entries, markers = _ledger(connection), _markers(connection)
-    artifact = cast(str, data["predecessor_artifact"])
-    entry = entries.get(artifact)
-    if entry is None or entry.get("state") != "retired" or type(entry.get("order")) is not int:
-        return False
-    order = cast(int, entry["order"])
-    following = [key for key, value in entries.items() if value.get("order") == order + 1]
-    if sum(value.get("order") == order for value in entries.values()) != 1 or len(following) != 1:
-        return False
-    successor = following[0]
-    if successor not in markers:
-        return _numbered_replay_successor(connection, data, artifact, successor, entries[successor])
-    ordering = markers[successor][1].get("ordering")
-    if not isinstance(ordering, dict):
-        return False
-    fields = cast(dict[str, object], ordering)
-    next_start = fields.get("source_start")
-    identity = (
-        fields.get("predecessor_artifact"),
-        fields.get("predecessor_source_id"),
-        fields.get("predecessor_sha256"),
-        fields.get("predecessor_start"),
-    )
-    expected = (artifact, data["predecessor_source"], data["predecessor_sha256"], data["predecessor_start"])
-    if identity != expected or type(next_start) is not int or next_start <= cast(int, data["source_start"]):
-        return False
-    ordered_physical_predecessor(connection, successor)
-    return True
 
 
 def _replay_candidate(
@@ -270,14 +208,16 @@ def _replay_candidate(
         marker_id = markers[successor][0] if successor in markers else ""
     else:
         marker_id, marker = markers[artifact]
-        successor = _successor(connection, artifact, marker_id, entries, markers) if "ordering" in marker else None
+        successor = (
+            ordered_successor(connection, artifact, marker_id, entries, markers) if "ordering" in marker else None
+        )
         if successor is None:
             return None
     if successor in markers:
         ordering = cast(dict[str, object], markers[successor][1]["ordering"])
         next_start = ordering["source_start"]
     else:
-        lineage = ready.source_lineage(entries[successor])
+        lineage = source_lineage(entries[successor])
         if not lineage:
             return None
         next_start = lineage[0][0]
@@ -288,7 +228,7 @@ def _replay_candidate(
         marker_id,
         artifact,
         successor,
-        cast(int, data["byte_count"]) // 444,
+        cast(int, data["byte_count"]) // RECORD_SIZE,
         cast(str, data["source_sha256"]),
         0,
     )
@@ -296,7 +236,7 @@ def _replay_candidate(
 
 
 def _next_candidate(connection: sqlite3.Connection) -> _PhysicalRetirement | None:
-    entries, markers = _ledger(connection), _markers(connection)
+    entries, markers = ordered_ledger(connection), published_markers(connection)
     for artifact, (marker_id, marker) in markers.items():
         candidate = _candidate(connection, artifact, (marker_id, marker), entries, markers)
         if candidate is not None and candidate.cursor < candidate.count:
@@ -310,7 +250,7 @@ def _next_candidate(connection: sqlite3.Connection) -> _PhysicalRetirement | Non
 
 def retire_one_ordered_physical_page(store: InternalAudioStore, page_limit: int) -> bool:
     """Delete one authenticated physical page after ACK and an ordered successor."""
-    if type(page_limit) is not int or not 0 < page_limit <= ready._TYPED_PAGE_MAX:
+    if type(page_limit) is not int or not 0 < page_limit <= TYPED_PAGE_MAX:
         raise ValueError("ordered retirement page limit is invalid")
     db = StateDB(store.state_db.path, read_only=True)
     with closing(db.open_connection(read_only=True)) as connection, db.access(connection):
@@ -320,7 +260,7 @@ def retire_one_ordered_physical_page(store: InternalAudioStore, page_limit: int)
         if candidate is None:
             return False
         if candidate.cursor == 0 and authenticate_source(connection, candidate.source_id) != (
-            candidate.count * 444,
+            candidate.count * RECORD_SIZE,
             candidate.sha256,
         ):
             raise ValueError("ordered retirement source bytes changed")

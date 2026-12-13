@@ -21,15 +21,17 @@ from omi_collector.capture.adapters.opportunistic_runtime import OpportunisticRu
 from omi_collector.capture.adapters.quarantine import QuarantineSalvageDeferredError, SweepResult
 from omi_collector.capture.adapters.ready_bundles import ReadyBundleError, ReadyOutcome, ReadyOutcomeState
 from omi_collector.capture.adapters.staging_contract import FatalInternalAudioStorageError
+from omi_collector.capture.application.maintenance_backoff import (
+    CleanupEvent,
+    CleanupPhase,
+    CleanupState,
+    cleanup_transition,
+)
 from omi_collector.capture.application.ports import StagingPort
 from omi_collector.capture.application.presence import PresencePolicy, PresenceWake
 from omi_collector.capture.application.quarantine_maintenance import (
     PendingStartupState,
     QuarantineMaintenance,
-    _cleanup_transition,
-    _CleanupEvent,
-    _CleanupPhase,
-    _CleanupState,
 )
 from omi_collector.capture.application.storage_fault import TransientInternalAudioStorageError
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
@@ -640,10 +642,10 @@ def test_hourly_cleanup_orders_phases_and_ordinary_ticks_skip_physical_work(
     assert calls == []
 
     maintenance._maintenance_not_before = 0
-    maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+    maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
     _run(maintenance.run_once(lambda: False))
     assert calls == ["ack", "raw", "expiry", "vacuum"]
-    assert maintenance._cleanup_state.phase is _CleanupPhase.WAITING
+    assert maintenance._cleanup_state.phase is CleanupPhase.WAITING
 
 
 def test_hourly_cleanup_yields_after_one_raw_page_on_capture_intent(
@@ -663,10 +665,10 @@ def test_hourly_cleanup_yields_after_one_raw_page_on_capture_intent(
     monkeypatch.setattr(store, "retire_acknowledged_ready", lambda **_kwargs: 0)
     monkeypatch.setattr(store, "retire_covered_raw_page", raw_page)
     monkeypatch.setattr(store, "sweep_terminal_quarantine", lambda **_kwargs: pytest.fail("expiry after capture"))
-    maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+    maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
     _run(maintenance.run_once(capture_intent.is_set))
     assert calls == ["raw"]
-    assert maintenance._cleanup_state.phase is _CleanupPhase.WAITING
+    assert maintenance._cleanup_state.phase is CleanupPhase.WAITING
 
 
 def test_admitted_vacuum_ignores_window_expiry_but_yields_to_capture(
@@ -687,51 +689,49 @@ def test_admitted_vacuum_ignores_window_expiry_but_yields_to_capture(
         assert should_defer()
 
     monkeypatch.setattr(store, "compact_after_cleanup", compact)
-    maintenance._cleanup_state = _CleanupState(_CleanupPhase.VACUUM, 0, 600)
+    maintenance._cleanup_state = CleanupState(CleanupPhase.VACUUM, 0, 600)
     _run(maintenance._run_cleanup_window(capture.is_set))
 
 
-@pytest.mark.parametrize("phase", tuple(_CleanupPhase))
-@pytest.mark.parametrize("event", tuple(_CleanupEvent))
-def test_hourly_cleanup_transition_covers_every_phase_event(phase: _CleanupPhase, event: _CleanupEvent) -> None:
-    state = _CleanupState(phase, 100.0, 150.0)
-    if phase is _CleanupPhase.WAITING and event is _CleanupEvent.ADVANCE:
+@pytest.mark.parametrize("phase", tuple(CleanupPhase))
+@pytest.mark.parametrize("event", tuple(CleanupEvent))
+def test_hourlycleanup_transition_covers_every_phase_event(phase: CleanupPhase, event: CleanupEvent) -> None:
+    state = CleanupState(phase, 100.0, 150.0)
+    if phase is CleanupPhase.WAITING and event is CleanupEvent.ADVANCE:
         with pytest.raises(ValueError, match="cannot advance"):
-            _cleanup_transition(state, event, 120.0)
+            cleanup_transition(state, event, 120.0)
         return
-    result = _cleanup_transition(state, event, 120.0)
-    if event is _CleanupEvent.WAKE:
-        expected = _CleanupState(_CleanupPhase.ACK, 100.0, 720.0) if phase is _CleanupPhase.WAITING else state
-    elif event is _CleanupEvent.DEFER:
-        expected = state if phase is _CleanupPhase.WAITING else _CleanupState(_CleanupPhase.WAITING, 3700.0)
+    result = cleanup_transition(state, event, 120.0)
+    if event is CleanupEvent.WAKE:
+        expected = CleanupState(CleanupPhase.ACK, 100.0, 720.0) if phase is CleanupPhase.WAITING else state
+    elif event is CleanupEvent.DEFER:
+        expected = state if phase is CleanupPhase.WAITING else CleanupState(CleanupPhase.WAITING, 3700.0)
     else:
         next_phase = {
-            _CleanupPhase.ACK: _CleanupPhase.PUBLICATION,
-            _CleanupPhase.PUBLICATION: _CleanupPhase.RAW,
-            _CleanupPhase.RAW: _CleanupPhase.EXPIRY,
-            _CleanupPhase.EXPIRY: _CleanupPhase.VACUUM,
+            CleanupPhase.ACK: CleanupPhase.PUBLICATION,
+            CleanupPhase.PUBLICATION: CleanupPhase.RAW,
+            CleanupPhase.RAW: CleanupPhase.EXPIRY,
+            CleanupPhase.EXPIRY: CleanupPhase.VACUUM,
         }.get(phase)
-        expected = (
-            _CleanupState(next_phase, 100.0, 150.0) if next_phase else _CleanupState(_CleanupPhase.WAITING, 3700.0)
-        )
+        expected = CleanupState(next_phase, 100.0, 150.0) if next_phase else CleanupState(CleanupPhase.WAITING, 3700.0)
     assert result == expected
 
 
 def test_hourly_cleanup_wakes_at_due_and_rejects_unknown_state_or_event() -> None:
-    waiting = _CleanupState(_CleanupPhase.WAITING, 100.0)
-    assert _cleanup_transition(waiting, _CleanupEvent.WAKE, 99.999) == waiting
-    assert _cleanup_transition(waiting, _CleanupEvent.WAKE, 100.0) == _CleanupState(_CleanupPhase.ACK, 100.0, 700.0)
+    waiting = CleanupState(CleanupPhase.WAITING, 100.0)
+    assert cleanup_transition(waiting, CleanupEvent.WAKE, 99.999) == waiting
+    assert cleanup_transition(waiting, CleanupEvent.WAKE, 100.0) == CleanupState(CleanupPhase.ACK, 100.0, 700.0)
     with pytest.raises(ValueError, match="unknown cleanup event"):
-        _cleanup_transition(waiting, cast(_CleanupEvent, "invalid"), 100.0)
+        cleanup_transition(waiting, cast(CleanupEvent, "invalid"), 100.0)
     with pytest.raises(ValueError, match="unknown cleanup phase"):
-        _cleanup_transition(_CleanupState(cast(_CleanupPhase, "invalid"), 100.0), _CleanupEvent.WAKE, 100.0)
+        cleanup_transition(CleanupState(cast(CleanupPhase, "invalid"), 100.0), CleanupEvent.WAKE, 100.0)
 
 
-@pytest.mark.parametrize("event", (_CleanupEvent.DEFER, _CleanupEvent.ADVANCE))
-def test_overdue_hourly_window_coalesces_to_next_future_epoch(event: _CleanupEvent) -> None:
-    phase = _CleanupPhase.VACUUM if event is _CleanupEvent.ADVANCE else _CleanupPhase.RAW
-    overdue = _CleanupState(phase, 100.0, 10_600.0)
-    assert _cleanup_transition(overdue, event, 10_001.0) == _CleanupState(_CleanupPhase.WAITING, 10_900.0)
+@pytest.mark.parametrize("event", (CleanupEvent.DEFER, CleanupEvent.ADVANCE))
+def test_overdue_hourly_window_coalesces_to_next_future_epoch(event: CleanupEvent) -> None:
+    phase = CleanupPhase.VACUUM if event is CleanupEvent.ADVANCE else CleanupPhase.RAW
+    overdue = CleanupState(phase, 100.0, 10_600.0)
+    assert cleanup_transition(overdue, event, 10_001.0) == CleanupState(CleanupPhase.WAITING, 10_900.0)
 
 
 def test_unchanged_full_compaction_debt_parks_until_relevant_generation_changes(
@@ -801,7 +801,7 @@ def test_hourly_owner_reports_unfinished_compaction_phase(tmp_path: Path, monkey
         lambda **_kwargs: ReadyOutcome(ReadyOutcomeState.WAITING, reason="compaction_parked"),
     )
     maintenance = QuarantineMaintenance(store, None, runtime)
-    maintenance._cleanup_state = _CleanupState(_CleanupPhase.VACUUM, 0, float("inf"))
+    maintenance._cleanup_state = CleanupState(CleanupPhase.VACUUM, 0, float("inf"))
     assert _run(maintenance._run_cleanup_phase(lambda: False)) is False
     assert events == [("hourly_compaction_deferred", "compaction_parked")]
 
@@ -921,13 +921,13 @@ def test_salvage_skips_retained_terminal_sources_but_keeps_actionable_source(
     seed_legacy_terminal(store, unprocessable, "test terminal evidence")
     terminal_before = {source: _source_snapshot(store, source) for source in (published, unprocessable)}
     classified: list[str] = []
-    original_classify = quarantine._quarantine_state
+    original_classify = quarantine.quarantine_state
 
     def record_classification(filesystem: quarantine.StagingFilesystem, source_id: str) -> quarantine.QuarantineState:
         classified.append(source_id)
         return original_classify(filesystem, source_id)
 
-    monkeypatch.setattr(quarantine, "_quarantine_state", record_classification)
+    monkeypatch.setattr(quarantine, "quarantine_state", record_classification)
     maintenance = QuarantineMaintenance(store, None, OpportunisticRuntime())
     try:
         _run(maintenance._salvage_quarantine(lambda: False))
@@ -1511,7 +1511,7 @@ def test_presence_maintenance_cancellation_joins_cooperative_worker(tmp_path: Pa
 
         store.sweep_terminal_quarantine = sweep  # type: ignore[method-assign]
         maintenance = QuarantineMaintenance(store, None, OpportunisticRuntime())
-        maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+        maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
         task = asyncio.create_task(maintenance.wait_for_presence_attempt(Presence(), lambda _: None))
         try:
             await asyncio.wait_for(waiter_started.wait(), timeout=5.0)
@@ -1855,7 +1855,7 @@ def test_presence_wait_joins_mutation_after_repeated_owner_cancellation(
         store = _store(tmp_path)
         monkeypatch.setattr(store, "sweep_terminal_quarantine", sweep)
         maintenance = QuarantineMaintenance(store, None, OpportunisticRuntime())
-        maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+        maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
         presence = Presence()
         owner = asyncio.create_task(maintenance.wait_for_presence_attempt(presence, lambda _: None))
         try:

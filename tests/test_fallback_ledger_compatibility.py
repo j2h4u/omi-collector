@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from scripts import check_fallback_ledger_compatibility as compatibility
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_ledger
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 
 
@@ -46,7 +46,7 @@ def test_fallback_check_uses_current_validator_and_does_not_write_database(tmp_p
     bundle_id, entry = _publication_db(path)
     before = path.read_bytes()
 
-    assert ready_bundles._valid_ledger_entry(bundle_id, entry)
+    assert ready_ledger.valid_ledger_entry(bundle_id, entry)
     assert compatibility.compatible(path)
     assert path.read_bytes() == before
 
@@ -56,10 +56,10 @@ def test_fallback_check_rejects_date_fields_for_strict_old_reader(
 ) -> None:
     path = tmp_path / "collector-state.sqlite3"
     _publication_db(path, legacy_state="retired", with_dates=True)
-    old_fields = ready_bundles._LEDGER_ENTRY_FIELDS
+    old_fields = ready_ledger._LEDGER_ENTRY_FIELDS
     monkeypatch.setattr(
         compatibility,
-        "_valid_ledger_entry",
+        "valid_ledger_entry",
         lambda _bundle_id, entry: isinstance(entry, dict) and set(entry) == old_fields,
     )
 
@@ -70,7 +70,7 @@ def test_fallback_check_rejects_active_legacy_ledger_entry(tmp_path: Path) -> No
     path = tmp_path / "collector-state.sqlite3"
     bundle_id, entry = _publication_db(path, legacy_state="ready")
 
-    assert not ready_bundles._valid_ledger_entry(bundle_id, entry)
+    assert not ready_ledger.valid_ledger_entry(bundle_id, entry)
     assert not compatibility.compatible(path)
 
 

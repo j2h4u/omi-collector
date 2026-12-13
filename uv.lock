@@ -722,6 +722,9 @@ dev = [
     { name = "tach" },
     { name = "vulture" },
 ]
+fitness = [
+    { name = "smellcheck" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -752,6 +755,7 @@ dev = [
     { name = "tach", specifier = ">=0.35.0" },
     { name = "vulture", specifier = ">=2.16" },
 ]
+fitness = [{ name = "smellcheck", specifier = "==0.4.0" }]
 
 [[package]]
 name = "packageurl-python"
@@ -1185,6 +1189,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81", size = 34031, upload-time = "2024-12-04T17:35:28.174Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274", size = 11050, upload-time = "2024-12-04T17:35:26.475Z" },
+]
+
+[[package]]
+name = "smellcheck"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/69/6e202d324a9730a884c4d770a8be4223534d852f546c312ac9569c13884b/smellcheck-0.4.0.tar.gz", hash = "sha256:00ee80d3af5826c9bc7a2032cc298273d9678327c2bdd1f113d7f0fb6e6364ce", size = 1770208, upload-time = "2026-11-02T07:03:35.997Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/fc/26b55a6319826b0ae03c3a63e6d02024b587b10d318d1742e1d87432d155/smellcheck-0.4.0-py3-none-any.whl", hash = "sha256:b1e7a778c6d650fa343c014af4d78006cd38910000e2ca2d6c26a173fe45db93", size = 63364, upload-time = "2026-11-02T07:03:34.303Z" },
 ]
 
 [[package]]

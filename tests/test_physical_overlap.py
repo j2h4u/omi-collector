@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from omi_collector.capture.domain.physical_overlap import unique_suffix_prefix_overlap
+from omi_collector.capture.domain.physical_overlap import unique_subsequence_offset, unique_suffix_prefix_overlap
 
 
 def _record(value: int) -> bytes:
@@ -37,3 +37,17 @@ def test_whole_replay_inside_earlier_source_is_not_published_again() -> None:
     a, b, c, d = (_record(n) for n in range(1, 5))
     with pytest.raises(ValueError, match="complete replay"):
         unique_suffix_prefix_overlap([a, b, c, d], [b, c])
+
+
+def test_unique_subsequence_offset_locates_single_contiguous_match() -> None:
+    a, b, c, d = (bytes([n]) for n in range(1, 5))
+    assert unique_subsequence_offset([b, c], [a, b, c, d]) == 1
+    assert unique_subsequence_offset([b, d], [a, b, c, d]) is None
+
+
+def test_unique_subsequence_offset_rejects_empty_or_ambiguous_matches() -> None:
+    a, b = (bytes([1]), bytes([2]))
+    with pytest.raises(ValueError, match="empty pattern"):
+        unique_subsequence_offset([], [a, b])
+    with pytest.raises(ValueError, match="ambiguous"):
+        unique_subsequence_offset([a, a], [a, a, a])

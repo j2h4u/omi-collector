@@ -261,7 +261,7 @@ def test_a_read_completed_before_an_incident_cannot_be_recovery(tmp_path: Path) 
 
 
 def test_actual_done_is_available_with_confirmed_prefix_after_reopen(tmp_path: Path) -> None:
-    from omi_collector.capture.adapters.attempts import _durable_prefix
+    from omi_collector.capture.adapters.attempts import durable_prefix
 
     db = StateDB(tmp_path / "state.sqlite3")
     source_id = "6" * 32
@@ -272,13 +272,13 @@ def test_actual_done_is_available_with_confirmed_prefix_after_reopen(tmp_path: P
         store.commit_checked_drain(source_id, 0, (bytes(444),), DrainCheckpoint(1))
         source = store.get_source(source_id)
         assert source is not None
-        provisional = _durable_prefix(source, db)
+        provisional = durable_prefix(source, db)
         assert provisional.done_next is None and provisional.has_unconfirmed
         assert store.finish_read(source_id, 101, 444)
     with InternalAudioStore(db, chunk_limit=8) as store:
         source = store.get_source(source_id)
         assert source is not None
-        prefix = _durable_prefix(source, db)
+        prefix = durable_prefix(source, db)
         assert (prefix.next_sequence, prefix.done_next, prefix.has_unconfirmed) == (101, 101, False)
 
 
@@ -329,7 +329,7 @@ def test_divergent_replay_tail_retains_both_partial_observations(tmp_path: Path)
 
 
 def test_interrupted_read_can_be_confirmed_by_full_matching_retry(tmp_path: Path) -> None:
-    from omi_collector.capture.adapters.attempts import _durable_prefix
+    from omi_collector.capture.adapters.attempts import durable_prefix
 
     db = StateDB(tmp_path / "state.sqlite3")
     source_id = "9" * 32
@@ -347,7 +347,7 @@ def test_interrupted_read_can_be_confirmed_by_full_matching_retry(tmp_path: Path
         assert store.finish_read(source_id, 102, 888)
         source = store.get_source(source_id)
         assert source is not None
-        prefix = _durable_prefix(source, db)
+        prefix = durable_prefix(source, db)
         assert (prefix.next_sequence, prefix.done_next, prefix.has_unconfirmed) == (102, 102, False)
 
 
@@ -477,7 +477,7 @@ def test_provisional_rows_do_not_authorize_a_mid_range_read(tmp_path: Path) -> N
 
 
 def test_shorter_completed_retry_does_not_replace_full_read_evidence(tmp_path: Path) -> None:
-    from omi_collector.capture.adapters.attempts import _durable_prefix
+    from omi_collector.capture.adapters.attempts import durable_prefix
 
     db = StateDB(tmp_path / "state.sqlite3")
     source_id = "c1" * 16
@@ -494,7 +494,7 @@ def test_shorter_completed_retry_does_not_replace_full_read_evidence(tmp_path: P
         assert store.finish_read(source_id, 101, 444)
         source = store.get_source(source_id)
         assert source is not None
-        prefix = _durable_prefix(source, db)
+        prefix = durable_prefix(source, db)
         assert (prefix.next_sequence, prefix.done_next) == (102, 102)
 
 

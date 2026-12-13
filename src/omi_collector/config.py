@@ -15,6 +15,11 @@ def _require_positive_float(value: float, name: str) -> None:
         raise ValueError(f"{name} must be positive")
 
 
+def _require_non_negative_int(value: int, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+
+
 def _require_positive_int(value: int, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{name} must be a positive integer")
@@ -76,6 +81,8 @@ class PresenceConfig:
     arrival_stability_seconds: float = 30.0
     arrival_max_gap_seconds: float = 10.0
     scan_silence_seconds: float = 15.0
+    scan_window_seconds: int = 25
+    scan_pause_seconds: int = 35
     scan_transition_seconds: float = 2.0
     max_scan_recheck_seconds: float = 300.0
     max_drain_cooldown_seconds: float = 900.0
@@ -96,6 +103,8 @@ class PresenceConfig:
             ("max_drain_cooldown_seconds", self.max_drain_cooldown_seconds),
         ):
             _require_positive_float(value, name)
+        _require_positive_int(self.scan_window_seconds, "scan_window_seconds")
+        _require_non_negative_int(self.scan_pause_seconds, "scan_pause_seconds")
         if self.scan_recheck_seconds > self.max_scan_recheck_seconds:
             raise ValueError("scan_recheck_seconds must not exceed max_scan_recheck_seconds")
         if self.drain_cooldown_seconds > self.max_drain_cooldown_seconds:

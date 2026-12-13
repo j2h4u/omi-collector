@@ -14,7 +14,8 @@ from omi_collector.capture.adapters.collector_state_db import StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.opportunistic_runtime import OpportunisticRuntime
 from omi_collector.capture.adapters.ready_bundles import ReadyOutcome, ReadyOutcomeState
-from omi_collector.capture.application.quarantine_maintenance import QuarantineMaintenance, _CleanupPhase, _CleanupState
+from omi_collector.capture.application.maintenance_backoff import CleanupPhase, CleanupState
+from omi_collector.capture.application.quarantine_maintenance import QuarantineMaintenance
 from omi_collector.capture.application.session_lifecycle import joined_to_thread
 from omi_collector.config import CollectorConfig, ReadyConfig
 from staging_test_factory import StagingStore, attempt_source
@@ -49,7 +50,7 @@ def test_ack_retirement_releases_reserve_for_waiting_publication(
             return SimpleNamespace(f_frsize=4096, f_bavail=0 if first.path.exists() else 10**8)
         return statvfs(path)
 
-    monkeypatch.setattr("omi_collector.capture.adapters.ready_bundles.os.statvfs", space)
+    monkeypatch.setattr("os.statvfs", space)
     waiting = store.recover_and_publish()
     assert waiting.state == "transient"
     assert waiting.reason == "insufficient filesystem space for typed ready publication"
@@ -61,7 +62,7 @@ def test_ack_retirement_releases_reserve_for_waiting_publication(
 
     async def run() -> None:
         maintenance = QuarantineMaintenance(store, None, OpportunisticRuntime())
-        maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+        maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
         try:
             await maintenance.run_once(lambda: False)
         finally:
@@ -96,7 +97,7 @@ def test_publication_failure_controls_independent_cleanup(
 
     monkeypatch.setattr(maintenance, "_recover_and_publish", publish)
     monkeypatch.setattr(maintenance, "_run_cleanup_phase", phase)
-    maintenance._cleanup_state = _CleanupState(_CleanupPhase.PUBLICATION, 0, float("inf"))
+    maintenance._cleanup_state = CleanupState(CleanupPhase.PUBLICATION, 0, float("inf"))
 
     # Enter at publication after the already completed ACK phase.
     async def begin(_should_defer: Callable[[], bool]) -> None:
@@ -141,7 +142,7 @@ def test_transient_publication_allows_covered_reclamation_and_compaction(
         reclaimed = True
         return outcome
 
-    monkeypatch.setattr("omi_collector.capture.adapters.ready_bundles.os.statvfs", space)
+    monkeypatch.setattr("os.statvfs", space)
     monkeypatch.setattr(store, "compact_after_cleanup", compact_after_cleanup)
     waiting = store.recover_and_publish()
     assert waiting.state == "transient"
@@ -149,10 +150,10 @@ def test_transient_publication_allows_covered_reclamation_and_compaction(
 
     async def run() -> None:
         maintenance = QuarantineMaintenance(store, None, OpportunisticRuntime())
-        maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+        maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
         try:
             await maintenance.run_once(lambda: False)
-            assert maintenance._cleanup_state.phase is _CleanupPhase.WAITING
+            assert maintenance._cleanup_state.phase is CleanupPhase.WAITING
             assert reclaimed and len(compacted) == 1
             assert compacted[0] is not None and compacted[0].reason == "compaction_done"
             assert first.path.exists()

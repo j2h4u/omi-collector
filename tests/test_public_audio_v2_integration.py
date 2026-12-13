@@ -11,7 +11,14 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import (
+    ready_admission,
+    ready_cohort,
+    ready_custody,
+    ready_ledger,
+    ready_storage,
+    ready_v2_stage,
+)
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_RECORD_SIZE,
@@ -19,7 +26,6 @@ from omi_collector.capture.adapters.internal_audio_store import (
     DrainCheckpoint,
     InternalAudioStore,
 )
-from omi_collector.capture.adapters.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 from omi_collector.capture.adapters.ready_bundles import (
     PublicAudioV2Options,
     ReadyBundleError,
@@ -32,6 +38,7 @@ from omi_collector.capture.adapters.ready_bundles import (
 from omi_collector.capture.adapters.staging_contract import FatalInternalAudioStorageError
 from omi_collector.capture.domain.clock_state import ClockRange, ClockState
 from omi_collector.capture.domain.public_audio_v2 import FrozenPublicTime
+from omi_collector.capture.domain.public_time_facts import FrozenTimePredecessor, PublicTimeProjection
 from omi_collector.capture.domain.ring_protocol import DoneNotification, ReadBeginNotification
 from omi_collector.config import CollectorConfig, ReadyConfig
 from staging_test_factory import StagingStore
@@ -168,16 +175,16 @@ def _seed_retired_legacy_lineage(
 def test_sql_helpers_normalize_plain_and_state_database_rows(tmp_path: Path) -> None:
     plain = sqlite3.connect(":memory:")
     try:
-        assert ready_bundles._sql_one(plain.execute("SELECT 1")) == (1,)
-        assert ready_bundles._sql_all(plain.execute("SELECT 1 UNION ALL SELECT 2")) == ((1,), (2,))
+        assert ready_storage.sql_one(plain.execute("SELECT 1")) == (1,)
+        assert ready_ledger.sql_all(plain.execute("SELECT 1 UNION ALL SELECT 2")) == ((1,), (2,))
     finally:
         plain.close()
 
     database = StateDB(tmp_path / "row-factory.sqlite3")
     with closing(database.open_connection(read_only=True)) as connection:
         assert isinstance(connection.execute("SELECT 1").fetchone(), sqlite3.Row)
-        assert type(ready_bundles._sql_one(connection.execute("SELECT 1"))) is tuple
-        assert ready_bundles._sql_all(connection.execute("SELECT 1 UNION ALL SELECT 2")) == ((1,), (2,))
+        assert type(ready_storage.sql_one(connection.execute("SELECT 1"))) is tuple
+        assert ready_ledger.sql_all(connection.execute("SELECT 1 UNION ALL SELECT 2")) == ((1,), (2,))
 
 
 def test_v2_activation_publish_and_ack_gc_are_bound_to_audio_hash(
@@ -203,7 +210,7 @@ def test_v2_activation_publish_and_ack_gc_are_bound_to_audio_hash(
     assert ledger_entry["manifest_bytes"] == (artifact.path / "manifest.json").stat().st_size
     assert publication_contract_state(database).next_public_order == 1
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(
+        assert ready_storage.sql_one(
             connection.execute("SELECT lifecycle,format,public_order,audio_sha256,packet_count FROM ready_replay_proof")
         ) == ("active", "omi-audio-v2", (0).to_bytes(8, "big"), manifest["audio_sha256"], 1)
 
@@ -229,7 +236,7 @@ def test_v2_activation_publish_and_ack_gc_are_bound_to_audio_hash(
     assert retire_acknowledged_public_audio_v2(ready, database, checkpoint)[0].bundle_id == artifact.bundle_id
     assert not artifact.path.exists()
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_replay_proof")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_replay_proof")) == (0,)
 
 
 def test_v2_stage_reservation_restarts_with_same_nonce_order_and_id(
@@ -240,21 +247,21 @@ def test_v2_stage_reservation_restarts_with_same_nonce_order_and_id(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10, (_record(100),))
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("injected restart")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="injected restart"):
         finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
     with closing(database.open_connection(read_only=True)) as connection:
-        reserved = ready_bundles._sql_one(
+        reserved = ready_storage.sql_one(
             connection.execute("SELECT stage_nonce,public_order,artifact_id,descriptor FROM ready_v2_output_stage")
         )
     assert reserved is not None
     assert publication_contract_state(database).next_public_order == 1
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
     outcome = finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
 
     assert outcome.published[0].bundle_id == reserved[2]
@@ -272,12 +279,12 @@ def test_v2_resumes_historical_stage_only_with_matching_migration_custody(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10, (_record(100),))
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("injected restart")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="injected restart"):
         finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
     with closing(database.open_connection()) as connection:
@@ -289,14 +296,14 @@ def test_v2_resumes_historical_stage_only_with_matching_migration_custody(
         )
         connection.execute("DELETE FROM capture_read_leg WHERE source_id=?", ("a" * 32,))
         connection.commit()
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
     if matching:
         with closing(database.open_connection()) as connection:
             connection.execute(
                 "UPDATE capture_source SET coverage_digest=committed_sha256 WHERE source_id=?", ("a" * 32,)
             )
             connection.commit()
-        assert ready_bundles._load_active_typed_cohort(store) is not None
+        assert ready_cohort.load_active_typed_cohort(store) is not None
         with closing(database.open_connection()) as connection:
             connection.execute("UPDATE capture_source SET coverage_digest=NULL WHERE source_id=?", ("a" * 32,))
             connection.commit()
@@ -317,12 +324,12 @@ def test_v2_staged_cohort_publishes_before_new_unresolved_source(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     older = _source(store, "a" * 32, 10, (_record(100),))
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("injected restart")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="injected restart"):
         finalize_public_audio_v2(store, (older,), ready, _options(ClockState(), 11))
     store.create_source("b" * 32, "attempt", 11, 12)
@@ -332,7 +339,7 @@ def test_v2_staged_cohort_publishes_before_new_unresolved_source(
     store.commit_drain("b" * 32, 0, (malformed,), DrainCheckpoint(source.current_leg_generation))
     newer = SqlitePublicationSource(store, "b" * 32)
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
     outcome = finalize_public_audio_v2(store, (older, newer), ready, _options(ClockState(), 11, drained=False))
 
     assert outcome.state is ReadyOutcomeState.PUBLISHED
@@ -351,28 +358,28 @@ def test_v2_accepted_cohort_without_stage_resumes_after_interruption(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10, (_record(100),))
-    resume = ready_bundles._resume_v2_cohort
+    resume = ready_cohort.resume_v2_cohort
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated loss after cohort acceptance")
 
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", interrupt)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", interrupt)
     with pytest.raises(ReadyBundleError, match="simulated loss"):
         finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
 
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(connection.execute("SELECT lifecycle FROM publication_cohort")) == ("accepted",)
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT lifecycle FROM publication_cohort")) == ("accepted",)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
 
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", resume)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", resume)
     outcome = finalize_public_audio_v2(store, (), ready, _options(ClockState(), 11))
 
     assert outcome.state is ReadyOutcomeState.PUBLISHED
     assert len(outcome.published) == 1
     assert {path.name for path in ready.iterdir()} == {outcome.published[0].bundle_id}
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
 
 
 def test_v2_staging_cohort_without_files_resumes_after_interruption(
@@ -387,17 +394,17 @@ def test_v2_staging_cohort_without_files_resumes_after_interruption(
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated loss after stage intent")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="simulated loss"):
         finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
 
     with closing(database.open_connection(read_only=True)) as connection:
-        row = ready_bundles._sql_one(connection.execute("SELECT lifecycle FROM publication_cohort"))
+        row = ready_storage.sql_one(connection.execute("SELECT lifecycle FROM publication_cohort"))
         assert row == ("staging",)
-        stage = ready_bundles._sql_one(connection.execute("SELECT owned_path FROM ready_v2_output_stage"))
+        stage = ready_storage.sql_one(connection.execute("SELECT owned_path FROM ready_v2_output_stage"))
         assert stage is not None and isinstance(stage[0], str)
         stage_path = Path(stage[0])
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
     assert not Path(stage_path).exists()
 
     monkeypatch.undo()
@@ -407,8 +414,8 @@ def test_v2_staging_cohort_without_files_resumes_after_interruption(
     assert len(outcome.published) == 1
     assert {path.name for path in ready.iterdir()} == {outcome.published[0].bundle_id}
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_output_stage")) == (0,)
 
 
 def test_v2_resumed_stage_rejects_changed_committed_frontier(
@@ -423,7 +430,7 @@ def test_v2_resumed_stage_rejects_changed_committed_frontier(
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("interrupted")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="interrupted"):
         finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 13))
     frontier = database.get(StateKind.PUBLICATION_V2_FRONTIER, "current")
@@ -443,20 +450,20 @@ def test_v2_resume_rejects_legacy_cohort_digest_before_mutation(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "b" * 32, 10, (_record(100),))
-    resume = ready_bundles._resume_v2_cohort
+    resume = ready_cohort.resume_v2_cohort
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated loss after cohort acceptance")
 
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", interrupt)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", interrupt)
     with pytest.raises(ReadyBundleError, match="simulated loss"):
         finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
-    monkeypatch.setattr(ready_bundles, "_resume_v2_cohort", resume)
-    cohort = ready_bundles._load_active_typed_cohort(store)
+    monkeypatch.setattr(ready_cohort, "resume_v2_cohort", resume)
+    cohort = ready_cohort.load_active_typed_cohort(store)
     assert cohort is not None
     original_cohort_id = cohort.cohort_id
     wrong_digest = "a" * 64
-    wrong_cohort_id = ready_bundles._typed_cohort_id(cohort.admissions, cohort.threshold, cohort.frontier, wrong_digest)
+    wrong_cohort_id = ready_cohort.typed_cohort_id(cohort.admissions, cohort.threshold, cohort.frontier, wrong_digest)
     with closing(database.open_connection()) as connection:
         member = cast(tuple[object, ...], connection.execute("SELECT * FROM publication_cohort_member").fetchone())
         connection.execute("DELETE FROM publication_cohort_member WHERE cohort_id=?", (original_cohort_id,))
@@ -470,32 +477,32 @@ def test_v2_resume_rejects_legacy_cohort_digest_before_mutation(
             (wrong_cohort_id, *member[1:]),
         )
         connection.commit()
-    cohort = ready_bundles._load_active_typed_cohort(store)
+    cohort = ready_cohort.load_active_typed_cohort(store)
     assert cohort is not None
     before_entries = tuple(sorted(path.name for path in ready.iterdir()))
     with closing(database.open_connection(read_only=True)) as connection:
         before = (
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM ready_output_stage")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM ready_output_stage")),
         )
     generation = database.get_generation()
 
     with pytest.raises(ReadyBundleError, match="config does not match the active contract"):
-        ready_bundles._resume_v2_cohort(
+        ready_cohort.resume_v2_cohort(
             store,
             cohort,
-            ready_bundles._V2ResumeContext(ready, ClockState(), 128, None, None),
+            ready_v2_stage.V2ResumeContext(ready, ClockState(), 128, None, None),
         )
 
     assert tuple(sorted(path.name for path in ready.iterdir())) == before_entries
     with closing(database.open_connection(read_only=True)) as connection:
         after = (
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
-            ready_bundles._sql_all(connection.execute("SELECT * FROM ready_output_stage")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM publication_cohort_member")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM ready_v2_output_stage")),
+            ready_ledger.sql_all(connection.execute("SELECT * FROM ready_output_stage")),
         )
     assert after == before
     assert database.get_generation() == generation
@@ -514,7 +521,7 @@ def test_v2_holds_all_zero_audio_without_reserving_order(
     assert outcome.reason == "waiting_for_threshold"
     assert publication_contract_state(database).next_public_order == 0
     with closing(database.open_connection(read_only=True)) as connection:
-        assert ready_bundles._sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
+        assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_v2_output_stage")) == (0,)
 
 
 def test_v2_waits_for_drain_and_threshold_without_reserving_order(
@@ -587,7 +594,7 @@ def test_v2_publisher_compiles_clock_once_per_projection_pass(
     _database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10, tuple(_record(100 + index) for index in range(12)))
-    projection = ready_bundles.PublicTimeProjection
+    projection = PublicTimeProjection
     original_build = projection.from_state
     original_freeze = projection.freeze
     builds = 0
@@ -627,9 +634,9 @@ def test_v2_publisher_plans_physical_groups_once(
         _source(store, character * 32, start, (_record(start),))
         for character, start in (("a", 10), ("b", 12), ("c", 14))
     )
-    original = ready_bundles._v2_physical_groups
-    original_digest = ready_bundles._digest
-    original_commit = ready_bundles._commit_v2_stage
+    original = ready_v2_stage.v2_physical_groups
+    original_digest = ready_storage.digest
+    original_commit = ready_v2_stage.commit_v2_stage
     original_read = InternalAudioStore.read_record_page
     calls = 0
     page_reads = 0
@@ -637,8 +644,8 @@ def test_v2_publisher_plans_physical_groups_once(
     authenticated_bytes: dict[str, int] = {}
 
     def count_groups(
-        slices: tuple[ready_bundles._TypedSlice, ...], page_limit: int
-    ) -> tuple[tuple[ready_bundles._TypedSlice, ...], ...]:
+        slices: tuple[ready_admission.TypedSlice, ...], page_limit: int
+    ) -> tuple[tuple[ready_admission.TypedSlice, ...], ...]:
         nonlocal calls
         calls += 1
         return original(slices, page_limit)
@@ -650,9 +657,9 @@ def test_v2_publisher_plans_physical_groups_once(
 
     def count_commit(
         audio_store: InternalAudioStore,
-        cohort: ready_bundles._TypedCohort,
-        stage: ready_bundles._V2Stage,
-        result: ready_bundles.ReadyBundleResult,
+        cohort: ready_v2_stage.TypedCohort,
+        stage: ready_v2_stage.V2Stage,
+        result: ready_v2_stage.ReadyBundleResult,
         page_limit: int,
     ) -> None:
         original_commit(audio_store, cohort, stage, result, page_limit)
@@ -665,9 +672,9 @@ def test_v2_publisher_plans_physical_groups_once(
         page_reads += 1
         return original_read(audio_store, source_id, after_ordinal, limit)
 
-    monkeypatch.setattr(ready_bundles, "_v2_physical_groups", count_groups)
-    monkeypatch.setattr(ready_bundles, "_digest", count_digest)
-    monkeypatch.setattr(ready_bundles, "_commit_v2_stage", count_commit)
+    monkeypatch.setattr(ready_v2_stage, "v2_physical_groups", count_groups)
+    monkeypatch.setattr(ready_storage, "digest", count_digest)
+    monkeypatch.setattr(ready_v2_stage, "commit_v2_stage", count_commit)
     monkeypatch.setattr(InternalAudioStore, "read_record_page", count_read)
     outcome = finalize_public_audio_v2(store, sources, ready, _options(ClockState(), 15))
 
@@ -686,13 +693,13 @@ def test_v2_rejects_changed_future_slice_before_its_stage(
     ready = _ready_root(tmp_path)
     first = _source(store, "a" * 32, 10, (_record(100),))
     second = _source(store, "b" * 32, 12, (_record(102),))
-    original_commit = ready_bundles._commit_v2_stage
+    original_commit = ready_v2_stage.commit_v2_stage
 
     def commit_then_mutate(
         audio_store: InternalAudioStore,
-        cohort: ready_bundles._TypedCohort,
-        stage: ready_bundles._V2Stage,
-        result: ready_bundles.ReadyBundleResult,
+        cohort: ready_v2_stage.TypedCohort,
+        stage: ready_v2_stage.V2Stage,
+        result: ready_v2_stage.ReadyBundleResult,
         page_limit: int,
     ) -> None:
         original_commit(audio_store, cohort, stage, result, page_limit)
@@ -703,7 +710,7 @@ def test_v2_rejects_changed_future_slice_before_its_stage(
             )
             connection.commit()
 
-    monkeypatch.setattr(ready_bundles, "_commit_v2_stage", commit_then_mutate)
+    monkeypatch.setattr(ready_v2_stage, "commit_v2_stage", commit_then_mutate)
     with pytest.raises(ReadyBundleError, match="source slice changed"):
         finalize_public_audio_v2(store, (first, second), ready, _options(ClockState(), 13))
 
@@ -733,11 +740,11 @@ def test_v2_rechecks_complete_proof_after_planning(
     first = _source(store, "a" * 32, 10, (_record(100),))
     finalize_public_audio_v2(store, (first,), ready, _options(ClockState(), 11))
     second = _source(store, "b" * 32, 11, (_record(101),))
-    original = ready_bundles._v2_physical_groups
+    original = ready_v2_stage.v2_physical_groups
 
     def tamper_after_plan(
-        slices: tuple[ready_bundles._TypedSlice, ...], page_limit: int
-    ) -> tuple[tuple[ready_bundles._TypedSlice, ...], ...]:
+        slices: tuple[ready_admission.TypedSlice, ...], page_limit: int
+    ) -> tuple[tuple[ready_admission.TypedSlice, ...], ...]:
         groups = original(slices, page_limit)
         with closing(database.open_connection()) as connection:
             if column == "format":
@@ -746,8 +753,8 @@ def test_v2_rechecks_complete_proof_after_planning(
             connection.commit()
         return groups
 
-    monkeypatch.setattr(ready_bundles, "_v2_physical_groups", tamper_after_plan)
-    with pytest.raises((ReadyBundleError, ready_bundles.ReadyDurabilityFatalError)):
+    monkeypatch.setattr(ready_v2_stage, "v2_physical_groups", tamper_after_plan)
+    with pytest.raises((ReadyBundleError, ready_custody.ReadyDurabilityFatalError)):
         finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 12))
 
     with closing(database.open_connection(read_only=True)) as connection:
@@ -768,28 +775,28 @@ def test_v2_staging_resume_rechecks_old_ready_before_coverage(
     first = _source(store, "a" * 32, 10, (_record(100),))
     published = finalize_public_audio_v2(store, (first,), ready, _options(ClockState(), 11))
     second = _source(store, "b" * 32, 11, (_record(101),))
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
-    def interrupt(*_args: object, **_kwargs: object) -> ready_bundles.ReadyBundleResult:
+    def interrupt(*_args: object, **_kwargs: object) -> ready_v2_stage.ReadyBundleResult:
         raise ReadyBundleError("interrupted")
 
     with monkeypatch.context() as interrupted:
-        interrupted.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+        interrupted.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
         with pytest.raises(ReadyBundleError, match="interrupted"):
             finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 12))
 
     def tamper_during_materialization(
         audio_store: InternalAudioStore,
-        cohort: ready_bundles._TypedCohort,
-        stage: ready_bundles._V2Stage,
+        cohort: ready_v2_stage.TypedCohort,
+        stage: ready_v2_stage.V2Stage,
         page_limit: int,
-    ) -> ready_bundles.ReadyBundleResult:
+    ) -> ready_v2_stage.ReadyBundleResult:
         result = original(audio_store, cohort, stage, page_limit)
         old_audio = published.published[0].path / "audio.ogg"
         old_audio.write_bytes(b"tampered")
         return result
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", tamper_during_materialization)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", tamper_during_materialization)
     with pytest.raises(ReadyBundleError, match="custody changed"):
         finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 12))
     with closing(database.open_connection(read_only=True)) as connection:
@@ -809,20 +816,20 @@ def test_v2_rechecks_old_ready_after_normalization_before_coverage(
     first = _source(store, "a" * 32, 10, (_record(100),))
     published = finalize_public_audio_v2(store, (first,), ready, _options(ClockState(), 11))
     second = _source(store, "b" * 32, 10, (_record(100), _record(101)))
-    original = ready_bundles._accepted_typed_slices
+    original = ready_cohort.accepted_typed_slices
 
     def tamper_after_normalization(
         audio_store: InternalAudioStore,
-        cohort: ready_bundles._TypedCohort,
+        cohort: ready_v2_stage.TypedCohort,
         page_limit: int,
-        custody: ready_bundles._TypedReadyCustody,
-        prepared_slices: tuple[ready_bundles._TypedSlice, ...] | None,
-    ) -> tuple[ready_bundles._TypedSlice, ...]:
+        custody: ready_custody.TypedReadyCustody,
+        prepared_slices: tuple[ready_admission.TypedSlice, ...] | None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
         slices = original(audio_store, cohort, page_limit, custody, prepared_slices)
         (published.published[0].path / "audio.ogg").write_bytes(b"tampered")
         return slices
 
-    monkeypatch.setattr(ready_bundles, "_accepted_typed_slices", tamper_after_normalization)
+    monkeypatch.setattr(ready_cohort, "accepted_typed_slices", tamper_after_normalization)
     with pytest.raises(ReadyBundleError):
         finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 12))
     with closing(database.open_connection(read_only=True)) as connection:

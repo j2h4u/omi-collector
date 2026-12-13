@@ -6,7 +6,7 @@ from typing import Literal, cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -34,14 +34,14 @@ def test_committed_retirement_resumes_before_invalid_new_ack(
         ).published[0]
     first_manifest = cast(dict[str, object], json.loads((first.path / "manifest.json").read_bytes()))
     _set_acknowledged(checkpoint, ((first.bundle_id, cast(str, first_manifest["audio_sha256"])),))
-    original_remove = ready_bundles._remove_v2_artifact
+    original_remove = ready_storage.remove_v2_artifact
 
     def leave_residue(path: Path, label: Literal["retired public audio v2 artifact", "v2 ready stage"]) -> None:
         if path != first.path:
             original_remove(path, label)
 
     with monkeypatch.context() as interrupted:
-        interrupted.setattr(ready_bundles, "_remove_v2_artifact", leave_residue)
+        interrupted.setattr(ready_storage, "remove_v2_artifact", leave_residue)
         retire_acknowledged_public_audio_v2(ready, store.state_db, checkpoint)
 
     assert first.path.exists()

@@ -204,7 +204,7 @@ def test_slow_status_write_does_not_publish_proposal_or_block_readers(
 def test_supervisor_cancels_and_awaits_capture_after_snapshot_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omi_collector.cli import _supervise_operational_status
+    from omi_collector.capture.adapters.operational_status import supervise_operational_status
 
     db = _db(tmp_path)
     store = OperationalStatusStore(db, OperationalIdentity(BOOT, INVOCATION))
@@ -223,7 +223,7 @@ def test_supervisor_cancels_and_awaits_capture_after_snapshot_failure(
     monkeypatch.setattr(db, "put", fail)
 
     async def run() -> None:
-        operation = asyncio.create_task(_supervise_operational_status(capture(), store))
+        operation = asyncio.create_task(supervise_operational_status(capture(), store))
         await asyncio.sleep(0)
         await asyncio.to_thread(store.update, OperationalDimension.QUALITY, OperationalSignal.BLOCK)
         with pytest.raises(OperationalStatusError, match="persistence failed"):
@@ -237,7 +237,7 @@ def test_supervisor_cancels_and_awaits_capture_after_snapshot_failure(
 def test_corrupt_status_write_stops_supervised_capture_after_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omi_collector.cli import _supervise_operational_status
+    from omi_collector.capture.adapters.operational_status import supervise_operational_status
 
     db = _db(tmp_path)
     store = OperationalStatusStore(db, OperationalIdentity(BOOT, INVOCATION))
@@ -257,7 +257,7 @@ def test_corrupt_status_write_stops_supervised_capture_after_cleanup(
     monkeypatch.setattr(db, "put", fail)
 
     async def run() -> None:
-        operation = asyncio.create_task(_supervise_operational_status(capture(), store))
+        operation = asyncio.create_task(supervise_operational_status(capture(), store))
         await asyncio.sleep(0)
         await asyncio.to_thread(store.update, OperationalDimension.QUALITY, OperationalSignal.BLOCK)
         with pytest.raises(FatalInternalAudioStorageError) as raised:
@@ -273,7 +273,7 @@ def test_corrupt_status_write_stops_supervised_capture_after_cleanup(
 def test_busy_status_write_rolls_back_memory_and_notifies_supervisor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omi_collector.cli import _supervise_operational_status
+    from omi_collector.capture.adapters.operational_status import supervise_operational_status
 
     db = _db(tmp_path)
     identity = OperationalIdentity(BOOT, INVOCATION)
@@ -294,7 +294,7 @@ def test_busy_status_write_rolls_back_memory_and_notifies_supervisor(
     monkeypatch.setattr(db, "put", fail)
 
     async def run() -> None:
-        operation = asyncio.create_task(_supervise_operational_status(capture(), store))
+        operation = asyncio.create_task(supervise_operational_status(capture(), store))
         await asyncio.sleep(0)
         await asyncio.to_thread(store.update, OperationalDimension.QUALITY, OperationalSignal.BLOCK)
         assert (await asyncio.to_thread(store.as_dict))["quality"] == "unknown"
@@ -312,7 +312,7 @@ def test_busy_status_write_rolls_back_memory_and_notifies_supervisor(
 def test_supervisor_preserves_first_fatal_after_fatal_capture_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omi_collector.cli import _supervise_operational_status
+    from omi_collector.capture.adapters.operational_status import supervise_operational_status
 
     db = _db(tmp_path)
     store = OperationalStatusStore(db, OperationalIdentity(BOOT, INVOCATION))
@@ -332,7 +332,7 @@ def test_supervisor_preserves_first_fatal_after_fatal_capture_cleanup(
     monkeypatch.setattr(db, "put", fail)
 
     async def run() -> None:
-        operation = asyncio.create_task(_supervise_operational_status(capture(), store))
+        operation = asyncio.create_task(supervise_operational_status(capture(), store))
         await asyncio.sleep(0)
         await asyncio.to_thread(store.update, OperationalDimension.QUALITY, OperationalSignal.BLOCK)
         with pytest.raises(FatalInternalAudioStorageError) as raised:

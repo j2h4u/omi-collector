@@ -26,6 +26,7 @@ from ..application.storage_fault import FatalInternalAudioStorageError
 from ..domain.operational_status_machine import OperationalSignal
 from ..domain.ring_protocol import RECORD_SIZE
 from .collector_state_db import StateDB, StateDBError, StateKind, StateTransaction
+from .runtime_status_projection import validate_runtime_event, write_runtime_status_event
 
 _SCHEMA_VERSION = 2
 _REVISION = re.compile(r"[0-9a-f]{40,64}")
@@ -166,9 +167,7 @@ class SQLiteQualityMetrics(QualityMetricsPort):
             return False
         value: dict[str, object] = {"event": event, "fields": fields, "timestamp": timestamp}
         try:
-            from .debug_logging import _validate_runtime_event
-
-            _validate_runtime_event(value)
+            validate_runtime_event(value)
         except ValueError:
             return False
         with self._state_lock:
@@ -256,8 +255,6 @@ class SQLiteQualityMetrics(QualityMetricsPort):
                     self._put_quality_event(queued[2], queued[1])
                     self._signal(OperationalSignal.CLEAR)
                 else:
-                    from .debug_logging import write_runtime_status_event
-
                     event = cast(dict[str, object], queued[1])
                     write_runtime_status_event(
                         self._db,

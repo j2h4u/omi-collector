@@ -19,6 +19,7 @@ from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, read_capture_source
 from omi_collector.capture.adapters.staging_contract import AttemptStateError
 from omi_collector.capture.adapters.staging_filesystem import StagingIO
+from omi_collector.capture.adapters.staging_inventory import typed_attempt_sources
 from omi_collector.capture.adapters.staging_store import StagingStore
 from omi_collector.capture.domain.ring_protocol import DoneNotification, ReadBeginNotification
 
@@ -63,7 +64,7 @@ def test_typed_attempt_inventory_wraps_raw_sqlite_read_failure(tmp_path: Path, m
 
     monkeypatch.setattr(store.state_db, "open_connection", lambda **_kwargs: BrokenConnection())
     with pytest.raises(AttemptStateError, match="typed attempt inventory is unreadable"):
-        store._typed_attempt_sources()
+        typed_attempt_sources(store.state_db)
 
 
 def test_typed_attempt_commits_records_and_exposes_bounded_source_pages(tmp_path: Path) -> None:

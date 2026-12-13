@@ -11,12 +11,17 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Protocol, cast
 
-from .ble_link_observability import _hci_adapter_index, _native_hci_bind
+from .hci_socket import (
+    AF_BLUETOOTH,
+    BTPROTO_HCI,
+    HCI_CHANNEL_RAW,
+    HCI_FILTER_OPTION,
+    HCI_SOL,
+    HciBinder,
+    hci_adapter_index,
+    native_hci_bind,
+)
 
-_AF_BLUETOOTH = getattr(socket, "AF_BLUETOOTH", 31)
-_BTPROTO_HCI = getattr(socket, "BTPROTO_HCI", 1)
-_HCI_FILTER = 2
-_HCI_CHANNEL_RAW = 0
 _HCI_EVENT_HEADER_BYTES = 3
 _HCI_FILTER_BYTES = 16
 _HCI_EVENT_PACKET = 0x04
@@ -78,12 +83,12 @@ class ScanDiagnostics:
         *,
         clock: Callable[[], float] = time.monotonic,
         socket_factory: Callable[..., _HciSocket] | None = None,
-        native_bind: Callable[[int, int, int, int], None] | None = None,
+        native_bind: HciBinder | None = None,
     ) -> None:
         self.adapter = adapter
         self._clock = clock
         self._socket_factory = socket_factory or cast(Callable[..., _HciSocket], socket.socket)
-        self._native_bind = native_bind or _native_hci_bind
+        self._native_bind = native_bind or native_hci_bind
         self._socket: _HciSocket | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._generation = 0
@@ -104,11 +109,11 @@ class ScanDiagnostics:
         self._filter_readback = {"available": False, "le_meta_enabled": None}
         self._started_monotonic = self._clock()
         try:
-            sock = self._socket_factory(_AF_BLUETOOTH, socket.SOCK_RAW, _BTPROTO_HCI)
+            sock = self._socket_factory(AF_BLUETOOTH, socket.SOCK_RAW, BTPROTO_HCI)
             try:
-                self._native_bind(sock.fileno(), _AF_BLUETOOTH, _hci_adapter_index(self.adapter), _HCI_CHANNEL_RAW)
+                self._native_bind(sock.fileno(), AF_BLUETOOTH, hci_adapter_index(self.adapter), HCI_CHANNEL_RAW)
                 sock.setblocking(False)
-                sock.setsockopt(0, _HCI_FILTER, _hci_scan_filter(include_le_meta=True))
+                sock.setsockopt(HCI_SOL, HCI_FILTER_OPTION, _hci_scan_filter(include_le_meta=True))
                 self._filter_readback = self._read_filter(sock)
             except BaseException:
                 with suppress(BaseException):
@@ -201,7 +206,7 @@ class ScanDiagnostics:
         if self._socket is None or self._capture_state == "unavailable":
             return
         try:
-            self._socket.setsockopt(0, _HCI_FILTER, _hci_scan_filter(include_le_meta=False))
+            self._socket.setsockopt(HCI_SOL, HCI_FILTER_OPTION, _hci_scan_filter(include_le_meta=False))
             self._filter_readback = self._read_filter(self._socket)
             self._capture_state = (
                 "unavailable"
@@ -224,7 +229,7 @@ class ScanDiagnostics:
             self._quiet_attempted = False
         self._probe_count += 1
         try:
-            sock.setsockopt(0, _HCI_FILTER, _hci_scan_filter(include_le_meta=True))
+            sock.setsockopt(HCI_SOL, HCI_FILTER_OPTION, _hci_scan_filter(include_le_meta=True))
             self._filter_readback = self._read_filter(sock)
             if not self._filter_readback.get("available") or not self._filter_readback.get("le_meta_enabled"):
                 raise OSError("LE Meta filter readback unavailable")
@@ -350,7 +355,7 @@ class ScanDiagnostics:
     @staticmethod
     def _read_filter(sock: _HciSocket) -> dict[str, object]:
         try:
-            value = sock.getsockopt(0, _HCI_FILTER, _HCI_FILTER_BYTES)
+            value = sock.getsockopt(HCI_SOL, HCI_FILTER_OPTION, _HCI_FILTER_BYTES)
             if not isinstance(value, bytes):
                 return {"available": False, "le_meta_enabled": None, "failure": "invalid_readback"}
             if len(value) < _HCI_FILTER_BYTES:

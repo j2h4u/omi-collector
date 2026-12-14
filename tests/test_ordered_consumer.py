@@ -288,3 +288,100 @@ def test_physical_boundary_at_admitted_prefix_preserves_normal_batching(
         assert not waiting.published
         released = ready_bundles.finalize_public_audio_v2(store, (prefix, later), root, _options(ClockState(), 12))
         assert released.published[-1].next_sequence == 12
+
+
+def test_ordered_physical_boundary_allows_settled_framing_quarantine(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as connection:
+        _run_settled_framing_quarantine_check(connection, monkeypatch)
+
+
+def _run_settled_framing_quarantine_check(connection: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    connection.execute("CREATE TABLE state (kind TEXT, id TEXT, payload TEXT)")
+    connection.execute(
+        "CREATE TABLE capture_source "
+        "(source_id TEXT, sequence_start BLOB, committed_count INTEGER, lifecycle TEXT, block_reason TEXT)"
+    )
+    connection.execute(
+        "CREATE TABLE capture_framing_incident "
+        "(incident_id TEXT, confirmed_frontier BLOB, status TEXT, verified_conflict INTEGER)"
+    )
+    physical = "a" * 64
+    marker_id = "b" * 64
+    repeat_id = "0" * 32
+    quarantine_id = "2" * 32
+    digest = "d" * 64
+    connection.execute(
+        "INSERT INTO state VALUES (?,?,?)",
+        (
+            "ready_publication",
+            "0" * 64,
+            json.dumps(
+                {
+                    "format": "omi-audio-v2",
+                    "order": 1,
+                    "lineage_kind": "numbered",
+                    "source_lineage": [[90, 100, digest]],
+                }
+            ),
+        ),
+    )
+    connection.execute(
+        "INSERT INTO state VALUES (?,?,?)",
+        (
+            "ready_publication",
+            physical,
+            json.dumps({"format": "omi-audio-v2", "order": 2, "lineage_kind": "physical_byte_span"}),
+        ),
+    )
+    marker = {
+        "state": "published",
+        "artifact_id": physical,
+        "ordering": {
+            "predecessor_artifact": "0" * 64,
+            "predecessor_start": 90,
+            "predecessor_sha256": digest,
+            "predecessor_source_id": "f" * 32,
+        },
+    }
+    connection.execute("INSERT INTO state VALUES (?,?,?)", ("physical_import", marker_id, json.dumps(marker)))
+    connection.execute(
+        "INSERT INTO capture_source VALUES (?,?,?,?,?)",
+        (repeat_id, (120).to_bytes(8, "big"), 1, "sealed_waiting", None),
+    )
+    connection.execute(
+        "INSERT INTO capture_source VALUES (?,?,?,?,?)",
+        (quarantine_id, (115).to_bytes(8, "big"), 5, "blocked", "framing_unresolved"),
+    )
+    connection.execute(
+        "INSERT INTO capture_framing_incident VALUES (?,?,?,?)",
+        (quarantine_id, (115).to_bytes(8, "big"), "settled", 0),
+    )
+    monkeypatch.setattr(ordered_custody_queries, "valid_ledger_entry", lambda *_: True)
+    monkeypatch.setattr(ordered_boundary, "source_lineage", lambda *_: ((90, 100, digest),))
+    monkeypatch.setattr(
+        ordered_boundary,
+        "ordered_physical_predecessor",
+        lambda *_: ordered_payloads.OrderedPredecessor(physical, "1" * 32, digest, 110, 444),
+    )
+    from omi_collector.capture.adapters import ordered_full_replay
+
+    monkeypatch.setattr(ordered_full_replay, "completed_ordered_replays", lambda *_: frozenset())
+    monkeypatch.setattr(ordered_boundary, "published_ordered_sources", lambda *_: frozenset({"1" * 32}))
+    assert ordered_boundary.ordered_physical_boundary(connection, repeat_id, 99) == marker_id
+
+    connection.execute(
+        "UPDATE capture_framing_incident SET verified_conflict = 1 WHERE incident_id = ?",
+        (quarantine_id,),
+    )
+    with pytest.raises(ValueError, match="unresolved earlier source"):
+        ordered_boundary.ordered_physical_boundary(connection, repeat_id, 99)
+
+    connection.execute(
+        "UPDATE capture_framing_incident SET status = 'unresolved', verified_conflict = 0 WHERE incident_id = ?",
+        (quarantine_id,),
+    )
+    with pytest.raises(ValueError, match="unresolved earlier source"):
+        ordered_boundary.ordered_physical_boundary(connection, repeat_id, 99)
+    connection.close()

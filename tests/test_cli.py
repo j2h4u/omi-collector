@@ -10,6 +10,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Coroutine, Iterator
 from contextlib import closing, contextmanager
 from os import stat_result
@@ -20,19 +21,24 @@ from typing import Never, cast
 import pytest
 from typer.testing import CliRunner
 
-from omi_collector import cli, operator_status, spool_metrics
+from omi_collector import cli, operator_status, spool_metrics, systemd_supervisor
 from omi_collector.capture import cli as device_cli
 from omi_collector.capture.adapters.clock_state_store import ClockStateStore
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError, StateKind
 from omi_collector.capture.adapters.debug_logging import (
     close_debug_logging,
     configure_debug_logging,
-    read_runtime_status,
     set_runtime_status_sink,
 )
-from omi_collector.capture.adapters.operational_status import OperationalIdentity, OperationalStatusStore
+from omi_collector.capture.adapters.operational_status import (
+    OperationalIdentity,
+    OperationalStatusStore,
+    clock_reconciliation_is_conclusive,
+    clock_status_callback,
+)
 from omi_collector.capture.adapters.publication import SealResult
 from omi_collector.capture.adapters.quality_metrics import SQLiteQualityMetrics
+from omi_collector.capture.adapters.runtime_status_projection import read_runtime_status
 from omi_collector.capture.adapters.staging_contract import FatalInternalAudioStorageError, StagingError
 from omi_collector.capture.application.collector import CollectionResult
 from omi_collector.capture.application.session_lifecycle import ActivityEvent
@@ -224,7 +230,7 @@ def test_init_state_cli_initializes_empty_v5_database(monkeypatch: pytest.Monkey
     monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
     monkeypatch.setattr(
         cli,
-        "_systemd_service_status",
+        "systemd_service_status",
         lambda: {"available": True, "active_state": "inactive"},
     )
 
@@ -242,7 +248,7 @@ def test_init_state_preserves_existing_receiptless_v5_database(monkeypatch: pyte
     state_file = load_operator_config(config_path).storage.collector.state_db
     before = state_file.read_bytes()
     monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
 
     result = CliRunner().invoke(app, ["init-state", "--config", str(config_path)])
 
@@ -260,7 +266,7 @@ def test_init_state_refuses_v1_database_without_changing_it(monkeypatch: pytest.
         connection.commit()
     before = state_file.read_bytes()
     monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
 
     result = CliRunner().invoke(app, ["init-state", "--config", str(config_path)])
 
@@ -272,7 +278,7 @@ def test_init_state_refuses_v1_database_without_changing_it(monkeypatch: pytest.
 def test_init_state_rejects_active_installed_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     config_path = _layout(tmp_path)
     monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "active"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "active"})
 
     result = CliRunner().invoke(app, ["init-state", "--config", str(config_path)])
 
@@ -282,7 +288,7 @@ def test_init_state_rejects_active_installed_service(monkeypatch: pytest.MonkeyP
 
 def test_recover_state_journal_requires_stopped_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     config_path = _layout(tmp_path)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "active"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "active"})
 
     result = CliRunner().invoke(app, ["recover-state-journal", "--config", str(config_path)])
 
@@ -311,7 +317,7 @@ def test_check_state_classifies_v1_as_refused_without_mutating_it(tmp_path: Path
 
 def test_check_state_preparation_requires_stopped_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     config_path = _layout(tmp_path)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "active"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "active"})
     for args in (["--prepare-current"], ["--stopped", "--prepare-current"]):
         result = CliRunner().invoke(app, ["check-state", "--config", str(config_path), *args])
         assert result.exit_code == 1
@@ -344,13 +350,13 @@ def test_recover_state_journal_recovers_real_v5_journal_only_when_stopped(
     )
     journal = state_file.with_name(f"{state_file.name}-journal")
     assert journal.is_file()
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "active"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "active"})
 
     active = CliRunner().invoke(app, ["recover-state-journal", "--config", str(config_path)])
 
     assert active.exit_code == 1
     assert journal.is_file()
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": True, "active_state": "inactive"})
 
     stopped = CliRunner().invoke(app, ["recover-state-journal", "--config", str(config_path)])
 
@@ -545,7 +551,7 @@ def test_staging_keeps_raw_drafts_inside_collector_state(tmp_path: Path) -> None
     store = cli._staging(load_operator_config(config_path))
 
     assert store.paths.capture_root == tmp_path / "draft"
-    assert store._filesystem._ready.target_audio_seconds == 123.0
+    assert store._filesystem.ready_root.target_audio_seconds == 123.0
 
 
 def test_config_check_reports_canonical_path(tmp_path: Path) -> None:
@@ -566,7 +572,7 @@ def test_systemd_ready_notification_supports_filesystem_and_abstract_sockets(
             bind_address = "\0" + address[1:] if address.startswith("@") else address
             receiver.bind(bind_address)
             monkeypatch.setenv("NOTIFY_SOCKET", address)
-            cli._notify_systemd_ready()
+            systemd_supervisor.notify_systemd_ready()
             assert receiver.recv(64) == b"READY=1"
         finally:
             receiver.close()
@@ -574,7 +580,7 @@ def test_systemd_ready_notification_supports_filesystem_and_abstract_sockets(
 
 def test_systemd_ready_notification_is_optional_without_socket(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
-    cli._notify_systemd_ready()
+    systemd_supervisor.notify_systemd_ready()
 
 
 def test_service_does_not_start_sync_when_systemd_notification_fails(
@@ -696,7 +702,7 @@ def test_device_status_only_flags_a_confirmed_inactive_service(
     )
 
     for service_status, expected_status in service_statuses:
-        monkeypatch.setattr(cli, "_systemd_service_status", lambda service_status=service_status: service_status)
+        monkeypatch.setattr(cli, "systemd_service_status", lambda service_status=service_status: service_status)
         result = CliRunner().invoke(app, ["device", "status", "--config", str(_layout(tmp_path))])
 
         assert result.exit_code == 0
@@ -726,7 +732,7 @@ def test_device_status_fetches_systemd_invocation_before_collecting_snapshot(
         observed.append(identity)
         return {"status": "unknown"}
 
-    monkeypatch.setattr(cli, "_systemd_service_status", service_status)
+    monkeypatch.setattr(cli, "systemd_service_status", service_status)
     monkeypatch.setattr(operator_status, "collect_operator_status", collect)
 
     result = CliRunner().invoke(app, ["device", "status", "--config", str(_layout(tmp_path))])
@@ -765,10 +771,10 @@ MainPID=42
 NRestarts=0
 ExecMainStatus=0
 ActiveEnterTimestamp=Sat 2026-09-12 10:00:00 +05"""
-    completed = cli.subprocess.CompletedProcess([], 0, stdout=output, stderr="")
-    monkeypatch.setattr(cli.subprocess, "run", lambda *_args, **_kwargs: completed)
+    completed = systemd_supervisor.subprocess.CompletedProcess([], 0, stdout=output, stderr="")
+    monkeypatch.setattr(systemd_supervisor.subprocess, "run", lambda *_args, **_kwargs: completed)
 
-    assert cli._systemd_service_status() == {
+    assert systemd_supervisor.systemd_service_status() == {
         "active_enter_timestamp": "Sat 2026-09-12 10:00:00 +05",
         "active_state": "active",
         "available": True,
@@ -782,26 +788,26 @@ ActiveEnterTimestamp=Sat 2026-09-12 10:00:00 +05"""
 
 
 def test_systemd_service_status_reports_command_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    completed = cli.subprocess.CompletedProcess([], 1, stdout="", stderr="unit unavailable\n")
-    monkeypatch.setattr(cli.subprocess, "run", lambda *_args, **_kwargs: completed)
+    completed = systemd_supervisor.subprocess.CompletedProcess([], 1, stdout="", stderr="unit unavailable\n")
+    monkeypatch.setattr(systemd_supervisor.subprocess, "run", lambda *_args, **_kwargs: completed)
 
-    assert cli._systemd_service_status() == {
+    assert systemd_supervisor.systemd_service_status() == {
         "available": False,
         "error": "unit unavailable",
         "unit": "omi-collector.service",
     }
 
 
-@pytest.mark.parametrize("error", [OSError(), cli.subprocess.TimeoutExpired(["systemctl"], 3)])
+@pytest.mark.parametrize("error", [OSError(), systemd_supervisor.subprocess.TimeoutExpired(["systemctl"], 3)])
 def test_systemd_service_status_reports_execution_failure(
-    monkeypatch: pytest.MonkeyPatch, error: OSError | cli.subprocess.TimeoutExpired
+    monkeypatch: pytest.MonkeyPatch, error: OSError | systemd_supervisor.subprocess.TimeoutExpired
 ) -> None:
     def fail(*_args: object, **_kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(cli.subprocess, "run", fail)
+    monkeypatch.setattr(systemd_supervisor.subprocess, "run", fail)
 
-    assert cli._systemd_service_status() == {
+    assert systemd_supervisor.systemd_service_status() == {
         "available": False,
         "error": type(error).__name__,
         "unit": "omi-collector.service",
@@ -827,7 +833,7 @@ def test_systemd_service_status_parses_text_and_handles_nonzero_exit(
     systemctl.chmod(0o755)
     monkeypatch.setenv("PATH", str(fake_bin))
 
-    assert cli._systemd_service_status("healthy.service") == {
+    assert systemd_supervisor.systemd_service_status("healthy.service") == {
         "active_enter_timestamp": "Sat 2026-09-12 10:00:00 +05",
         "active_state": "active",
         "available": True,
@@ -838,7 +844,7 @@ def test_systemd_service_status_parses_text_and_handles_nonzero_exit(
         "sub_state": "running",
         "unit": "healthy.service",
     }
-    assert cli._systemd_service_status("failing.service") == {
+    assert systemd_supervisor.systemd_service_status("failing.service") == {
         "available": False,
         "error": "unit unavailable",
         "unit": "failing.service",
@@ -1143,7 +1149,7 @@ def test_read_only_device_commands_refuse_classified_sqlite_faults(
 
     opener = "open_status_state" if command == "status" else "open_runtime_state"
     monkeypatch.setattr(state_migration, opener, fail_open)
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: {"available": False})
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: {"available": False})
     result = CliRunner().invoke(app, ["device", command, "--config", str(config_path)])
 
     assert result.exit_code == exit_code
@@ -1235,7 +1241,7 @@ def test_sync_reporter_info_emits_verified_clock_correction_to_system_journal() 
     ],
 )
 def test_clock_reconciliation_only_accepts_conclusive_event(event: dict[str, object], expected: bool) -> None:
-    assert cli._clock_reconciliation_is_conclusive(event) is expected
+    assert clock_reconciliation_is_conclusive(event) is expected
 
 
 def test_clock_status_clears_only_after_conclusive_reconciliation_without_pending_intent(tmp_path: Path) -> None:
@@ -1245,7 +1251,10 @@ def test_clock_status_clears_only_after_conclusive_reconciliation_without_pendin
         OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000001"),
     )
     status.initialize()
-    reporter = cli.SyncProgressReporter(operational_status=status, staging=staging, emit=lambda _line: None)
+    reporter = cli.SyncProgressReporter(
+        hooks=cli.SyncProgressHooks(on_clock_event=clock_status_callback(status, staging.state_db)),
+        emit=lambda _line: None,
+    )
 
     reporter(
         _sync_progress(
@@ -1287,7 +1296,9 @@ def test_sync_reporter_logs_filtered_debug_callback(tmp_path: Path, caplog: pyte
     try:
         with caplog.at_level(logging.DEBUG, logger="tests.debug.progress"):
             reporter = cli.SyncProgressReporter(
-                emit=lines.append, debug_logger=logger, operational_status=operational_status
+                emit=lines.append,
+                debug_logger=logger,
+                hooks=cli.SyncProgressHooks(invocation_id=identity.invocation_id),
             )
             reporter(_sync_progress(state="progress"))
         assert writer.close(timeout_seconds=2)
@@ -1715,9 +1726,15 @@ def test_busy_status_reports_only_fresh_progress(monkeypatch: pytest.MonkeyPatch
     loaded = cli._load_config(config_path)
     identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
     messages: list[bytes] = []
-    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(systemd_supervisor, "notify_systemd", lambda message, **_kwargs: messages.append(message))
     monkeypatch.setattr(operational_telemetry, "system_host_boot_id", lambda: identity.boot_id)
-    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    systemd_supervisor.notify_progress(
+        boot_id=identity.boot_id,
+        config_fingerprint=cli._config_fingerprint(loaded),
+        invocation_id=identity.invocation_id,
+        progress=_sync_progress().as_dict(),
+        now=time.monotonic(),
+    )
     service: dict[str, object] = {
         "available": True,
         "active_state": "active",
@@ -1726,7 +1743,7 @@ def test_busy_status_reports_only_fresh_progress(monkeypatch: pytest.MonkeyPatch
         "invocation_id": identity.invocation_id,
         "status_text": messages[-1].decode().removeprefix("STATUS="),
     }
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: dict(service))
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: dict(service))
 
     def fail(*_args: object, **_kwargs: object) -> dict[str, object]:
         raise TransientInternalAudioStorageError("busy", sqlite_errorcode=5)
@@ -1746,10 +1763,16 @@ def test_busy_status_reports_only_fresh_progress(monkeypatch: pytest.MonkeyPatch
 
     for field, invalid in (("active_state", "failed"), ("invocation_id", "other"), ("status_text", "{}")):
         changed = dict(service, **{field: invalid})
-        monkeypatch.setattr(cli, "_systemd_service_status", lambda changed=changed: dict(changed))
+        monkeypatch.setattr(cli, "systemd_service_status", lambda changed=changed: dict(changed))
         result = CliRunner().invoke(app, ["device", "status", "--config", str(config_path)])
         assert result.exit_code == 1
-    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress(state="fatal"))
+    systemd_supervisor.notify_progress(
+        boot_id=identity.boot_id,
+        config_fingerprint=cli._config_fingerprint(loaded),
+        invocation_id=identity.invocation_id,
+        progress=None,
+        now=time.monotonic(),
+    )
     assert messages[-1] == b"STATUS={}"
 
 
@@ -1759,9 +1782,15 @@ def test_busy_progress_rejects_stale_malformed_and_wrong_config(
     loaded = cli._load_config(_layout(tmp_path))
     identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
     messages: list[bytes] = []
-    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(systemd_supervisor, "notify_systemd", lambda message, **_kwargs: messages.append(message))
     monkeypatch.setattr(cli.time, "monotonic", lambda: 100.0)
-    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    systemd_supervisor.notify_progress(
+        boot_id=identity.boot_id,
+        config_fingerprint=cli._config_fingerprint(loaded),
+        invocation_id=identity.invocation_id,
+        progress=_sync_progress().as_dict(),
+        now=100.0,
+    )
     payload = cast(dict[str, object], json.loads(messages[0].decode().removeprefix("STATUS=")))
     service: dict[str, object] = {
         "available": True,
@@ -1794,7 +1823,13 @@ def test_progress_notification_does_not_block_on_full_systemd_socket(
                 for _ in range(1000):
                     sender.sendto(b"fill", address)
         identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
-        cli._notify_progress("fingerprint", identity, _sync_progress())
+        systemd_supervisor.notify_progress(
+            boot_id=identity.boot_id,
+            config_fingerprint="fingerprint",
+            invocation_id=identity.invocation_id,
+            progress=_sync_progress().as_dict(),
+            now=time.monotonic(),
+        )
 
 
 def test_status_uses_live_progress_when_real_database_is_exclusively_locked(
@@ -1806,9 +1841,15 @@ def test_status_uses_live_progress_when_real_database_is_exclusively_locked(
     loaded = cli._load_config(config_path)
     identity = OperationalIdentity("00000000-0000-0000-0000-000000000001", "00000000000000000000000000000003")
     messages: list[bytes] = []
-    monkeypatch.setattr(cli, "_notify_systemd", lambda message, **_kwargs: messages.append(message))
+    monkeypatch.setattr(systemd_supervisor, "notify_systemd", lambda message, **_kwargs: messages.append(message))
     monkeypatch.setattr(operational_telemetry, "system_host_boot_id", lambda: identity.boot_id)
-    cli._notify_progress(cli._config_fingerprint(loaded), identity, _sync_progress())
+    systemd_supervisor.notify_progress(
+        boot_id=identity.boot_id,
+        config_fingerprint=cli._config_fingerprint(loaded),
+        invocation_id=identity.invocation_id,
+        progress=_sync_progress().as_dict(),
+        now=time.monotonic(),
+    )
     service: dict[str, object] = {
         "available": True,
         "active_state": "active",
@@ -1817,7 +1858,7 @@ def test_status_uses_live_progress_when_real_database_is_exclusively_locked(
         "invocation_id": identity.invocation_id,
         "status_text": messages[-1].decode().removeprefix("STATUS="),
     }
-    monkeypatch.setattr(cli, "_systemd_service_status", lambda: dict(service))
+    monkeypatch.setattr(cli, "systemd_service_status", lambda: dict(service))
     with closing(sqlite3.connect(loaded.storage.collector.state_db)) as writer:
         writer.execute("BEGIN EXCLUSIVE")
         result = CliRunner().invoke(app, ["device", "status", "--config", str(config_path)])

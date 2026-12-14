@@ -13,15 +13,17 @@ from urllib.parse import quote
 
 from omi_collector.capture.adapters.collector_guard import collector_guard
 from omi_collector.capture.adapters.collector_state_db import (
-    _OBSERVATION_DDL,
     StateDB,
     StateDBError,
     StateKind,
-    install_public_audio_v2_schema_for_upgrade,
-    install_replay_proof_schema_for_upgrade,
     raise_if_sqlite_storage_fault,
 )
-from omi_collector.capture.adapters.ready_bundles import ReadyBundleError, _migration_ledger
+from omi_collector.capture.adapters.collector_state_schema import (
+    OBSERVATION_DDL,
+    install_public_audio_v2_schema_for_upgrade,
+    install_replay_proof_schema_for_upgrade,
+)
+from omi_collector.capture.adapters.ready_ledger import ReadyBundleError, migration_ledger
 from omi_collector.state_migration import (
     StateMigrationError,
     _assert_private_audio_gone,
@@ -206,7 +208,7 @@ def _migrate_to_v5(layout: StorageLayout) -> None:
             connection.execute("BEGIN EXCLUSIVE")
             _validate_current(connection, schema_version=_V4_SCHEMA_VERSION)
             _assert_private_audio_gone(layout, connection)
-            for ddl in _OBSERVATION_DDL:
+            for ddl in OBSERVATION_DDL:
                 connection.execute(ddl)
             connection.execute(
                 "INSERT INTO capture_historical_custody(source_id,prior_source_type,prior_lifecycle,prior_count, "
@@ -246,7 +248,7 @@ def _require_drained_publication(layout: StorageLayout, connection: sqlite3.Conn
         if cast(dict[str, object], entry).get("state") != "retired":
             raise InternalAudioMigrationError("legacy ready publication must retire before v2-only migration")
     try:
-        _migration_ledger(connection)
+        migration_ledger(connection)
     except ReadyBundleError as error:
         raise InternalAudioMigrationError("retired ready publication metadata is invalid") from error
     active = cast(

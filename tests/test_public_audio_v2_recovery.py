@@ -14,7 +14,7 @@ from typing import Literal, cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_ack_retirement, ready_custody, ready_storage, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -25,9 +25,6 @@ from omi_collector.capture.adapters.ready_bundles import (
     ReadyDurabilityFatalError,
     ReadyOutcomeState,
     SqlitePublicationSource,
-    _TypedCohort,
-    _V2Commit,
-    _V2Stage,
     acknowledged_public_audio_v2_needs_retirement,
     finalize_public_audio_v2,
     publication_contract_state,
@@ -35,6 +32,7 @@ from omi_collector.capture.adapters.ready_bundles import (
     retire_acknowledged_public_audio_v2,
     retire_one_covered_typed_source,
 )
+from omi_collector.capture.adapters.ready_v2_stage import TypedCohort, V2Commit, V2Stage
 from omi_collector.capture.domain.clock_state import ClockRange, ClockState
 from omi_collector.config import ReadyConfig
 from test_public_audio_v2_integration import _source as _verified_source
@@ -100,7 +98,7 @@ def _retire_without_removing(
     manifest = cast(dict[str, object], json.loads((artifact.path / "manifest.json").read_bytes()))
     checkpoint = _checkpoint(ready.parent)
     _set_acknowledged(checkpoint, ((artifact.bundle_id, cast(str, manifest["audio_sha256"])),))
-    original_remove = ready_bundles._remove_v2_artifact
+    original_remove = ready_storage.remove_v2_artifact
 
     def preserve_retired_artifact(
         path: Path, label: Literal["retired public audio v2 artifact", "v2 ready stage"]
@@ -110,7 +108,7 @@ def _retire_without_removing(
         original_remove(path, label)
 
     with monkeypatch.context() as retirement:
-        retirement.setattr(ready_bundles, "_remove_v2_artifact", preserve_retired_artifact)
+        retirement.setattr(ready_storage, "remove_v2_artifact", preserve_retired_artifact)
         retire_acknowledged_public_audio_v2(
             ready,
             database,
@@ -154,10 +152,10 @@ def _install_materialization_failure(
     monkeypatch: pytest.MonkeyPatch, ready: Path, boundary: str, after: bool
 ) -> Callable[[], bool]:
     originals: dict[str, Callable[..., object]] = {
-        "write": cast(Callable[..., object], ready_bundles.write_v2_audio),
-        "file_sync": cast(Callable[..., object], ready_bundles._sync_regular_file),
-        "manifest": cast(Callable[..., object], ready_bundles._write_file),
-        "directory_sync": cast(Callable[..., object], ready_bundles._sync_directory),
+        "write": cast(Callable[..., object], ready_v2_stage.write_v2_audio),
+        "file_sync": cast(Callable[..., object], ready_storage.sync_regular_file),
+        "manifest": cast(Callable[..., object], ready_storage.write_file),
+        "directory_sync": cast(Callable[..., object], ready_storage.sync_directory),
         "rename": cast(Callable[..., object], Path.rename),
     }
     fired = [False]
@@ -183,12 +181,12 @@ def _install_materialization_failure(
     for name, original in originals.items():
         attribute = {
             "write": "write_v2_audio",
-            "file_sync": "_sync_regular_file",
-            "manifest": "_write_file",
-            "directory_sync": "_sync_directory",
+            "file_sync": "sync_regular_file",
+            "manifest": "write_file",
+            "directory_sync": "sync_directory",
             "rename": "rename",
         }[name]
-        owner = Path if name == "rename" else ready_bundles
+        owner = Path if name == "rename" else (ready_v2_stage if name == "write" else ready_storage)
         monkeypatch.setattr(owner, attribute, make_hook(name, original))
     return lambda: fired[0]
 
@@ -256,13 +254,13 @@ def test_v2_stage_intent_freezes_time_basis_across_restart(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("simulated process stop after durable stage intent")
 
     first_clock = ClockState((ClockRange(10, 11, 1.25, 0.5, "confirmed", "before-restart"),))
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="process stop"):
         finalize_public_audio_v2(store, (source,), ready, _options(first_clock))
     with closing(database.open_connection(read_only=True)) as connection:
@@ -272,7 +270,7 @@ def test_v2_stage_intent_freezes_time_basis_across_restart(
         )
     assert reserved is not None
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
     later_clock = ClockState((ClockRange(10, 11, 99.0, 8.0, "confirmed", "after-restart"),))
     outcome = finalize_public_audio_v2(store, (source,), ready, _options(later_clock))
     assert outcome.published[0].bundle_id == cast(str, reserved[0])
@@ -353,10 +351,10 @@ def test_v2_ready_commit_ambiguity_converges_without_duplicate_rows(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._commit_v2_stage_once
+    original = ready_v2_stage.commit_v2_stage_once
     calls = 0
 
-    def fail_once(audio_store_arg: InternalAudioStore, proposal: _V2Commit) -> None:
+    def fail_once(audio_store_arg: InternalAudioStore, proposal: V2Commit) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -365,7 +363,7 @@ def test_v2_ready_commit_ambiguity_converges_without_duplicate_rows(
             raise sqlite3.OperationalError("simulated final commit loss")
         original(audio_store_arg, proposal)
 
-    monkeypatch.setattr(ready_bundles, "_commit_v2_stage_once", fail_once)
+    monkeypatch.setattr(ready_v2_stage, "commit_v2_stage_once", fail_once)
     outcome = finalize_public_audio_v2(store, (source,), ready, _options())
 
     assert calls >= 1
@@ -383,12 +381,12 @@ def test_v2_eio_durability_failure_latches_and_fails_closed_after_restart(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._write_file
+    original = ready_storage.write_file
 
     def fail_manifest(_path: Path, _payload: bytes) -> None:
         raise OSError(errno.EIO, "simulated durable I/O failure")
 
-    monkeypatch.setattr(ready_bundles, "_write_file", fail_manifest)
+    monkeypatch.setattr(ready_storage, "write_file", fail_manifest)
     with pytest.raises(ReadyBundleError, match="durability I/O failure"):
         finalize_public_audio_v2(store, (source,), ready, _options())
     with closing(database.open_connection(read_only=True)) as connection:
@@ -399,7 +397,7 @@ def test_v2_eio_durability_failure_latches_and_fails_closed_after_restart(
         assert (
             connection.execute("SELECT count(*) FROM ready_replay_proof WHERE lifecycle='staging'").fetchone()[0] == 1
         )
-    monkeypatch.setattr(ready_bundles, "_write_file", original)
+    monkeypatch.setattr(ready_storage, "write_file", original)
     with pytest.raises(ReadyBundleError, match="recorded durability I/O failure"):
         finalize_public_audio_v2(store, (source,), ready, _options())
     assert _counts(database)[1:3] == (1, 1)
@@ -415,11 +413,9 @@ def test_v2_stage_proof_damage_fail_closes_before_ready_commit(
     database, store = audio_store
     ready = _ready_root(tmp_path)
     source = _source(store, "a" * 32, 10)
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
-    def damage_proof(
-        current_store: InternalAudioStore, cohort: _TypedCohort, stage: _V2Stage, page_limit: int
-    ) -> object:
+    def damage_proof(current_store: InternalAudioStore, cohort: TypedCohort, stage: V2Stage, page_limit: int) -> object:
         result = original(current_store, cohort, stage, page_limit)
         with closing(database.open_connection()) as connection:
             if damage == "remove-root":
@@ -435,7 +431,7 @@ def test_v2_stage_proof_damage_fail_closes_before_ready_commit(
             connection.commit()
         return result
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", damage_proof)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", damage_proof)
     with pytest.raises(ReadyDurabilityFatalError):
         finalize_public_audio_v2(store, (source,), ready, _options())
     assert database.list(StateKind.READY_PUBLICATION) == ()
@@ -483,8 +479,8 @@ def test_v2_active_proof_structural_corruption_is_durability_fatal(
             )
             descriptor = cast(bytes, row[8])
             corrupt_index = b"\0"
-            content_sha256 = ready_bundles._v2_proof_content_sha256(
-                ready_bundles._V2ProofContent(
+            content_sha256 = ready_storage.v2_proof_content_sha256(
+                ready_storage.V2ProofContent(
                     cast(str, row[0]),
                     int.from_bytes(cast(bytes, row[1]), "big"),
                     cast(str, row[2]),
@@ -492,7 +488,7 @@ def test_v2_active_proof_structural_corruption_is_durability_fatal(
                     cast(str, row[4]),
                     cast(int, row[5]),
                     cast(int, row[6]),
-                    ready_bundles._v2_descriptor_basis(descriptor)[3],
+                    ready_custody.v2_descriptor_basis(descriptor)[3],
                     corrupt_index,
                     cast(bytes, row[7]),
                     descriptor,
@@ -550,9 +546,11 @@ def test_v2_ack_batch_preflights_both_and_retires_idempotently_after_source_gc(
     debt = database.get(StateKind.COMPACTION, "current")
     assert debt is not None and debt["pending"] is True
     with monkeypatch.context() as no_op:
-        no_op.setattr(ready_bundles, "_digest", lambda _path: pytest.fail("retired ACK hashed audio"))
+        no_op.setattr(ready_storage, "digest", lambda _path: pytest.fail("retired ACK hashed audio"))
         no_op.setattr(
-            ready_bundles, "resume_retired_public_audio_v2", lambda *_args: pytest.fail("retired ACK touched files")
+            ready_ack_retirement,
+            "resume_retired_public_audio_v2",
+            lambda *_args: pytest.fail("retired ACK touched files"),
         )
         assert retire_acknowledged_public_audio_v2(ready, database, checkpoint) == ()
         _set_acknowledged(checkpoint, (valid[0], stale_second))
@@ -578,7 +576,7 @@ def test_v2_ack_yields_between_completed_retirement_groups(
     )
     _set_acknowledged(checkpoint, acknowledged)
     deferred = False
-    original_remove = ready_bundles._remove_v2_artifact
+    original_remove = ready_storage.remove_v2_artifact
 
     def remove_then_defer(path: Path, label: Literal["retired public audio v2 artifact", "v2 ready stage"]) -> None:
         nonlocal deferred
@@ -587,7 +585,7 @@ def test_v2_ack_yields_between_completed_retirement_groups(
             deferred = True
 
     with monkeypatch.context() as interruption:
-        interruption.setattr(ready_bundles, "_remove_v2_artifact", remove_then_defer)
+        interruption.setattr(ready_storage, "remove_v2_artifact", remove_then_defer)
         retired = retire_acknowledged_public_audio_v2(ready, database, checkpoint, should_defer=lambda: deferred)
     assert tuple(result.bundle_id for result in retired) == (first.bundle_id,)
     assert not first.path.exists() and second.path.is_dir()
@@ -639,7 +637,7 @@ def test_v2_ack_retirement_reuses_only_current_authenticated_custody(
         assert entry is not None and entry["state"] == "ready"
         assert artifact.path.exists()
     else:
-        monkeypatch.setattr(ready_bundles, "_digest", lambda _path: pytest.fail("current custody was rehashed"))
+        monkeypatch.setattr(ready_storage, "digest", lambda _path: pytest.fail("current custody was rehashed"))
         assert len(retire_acknowledged_public_audio_v2(ready, database, checkpoint, custody_cache=cached)) == 1
         assert not artifact.path.exists()
 
@@ -656,7 +654,7 @@ def test_v2_ack_change_during_custody_check_blocks_first_marker(
     digest = cast(str, json.loads((artifact.path / "manifest.json").read_bytes())["audio_sha256"])
     acknowledged = ((artifact.bundle_id, digest),)
     _set_acknowledged(checkpoint, acknowledged)
-    original = ready_bundles._v2_ready_custody
+    original = ready_custody.v2_ready_custody
 
     def change_checkpoint(
         ready_root: Path,
@@ -668,7 +666,7 @@ def test_v2_ack_change_during_custody_check_blocks_first_marker(
         _set_acknowledged(checkpoint, ())
         return custody
 
-    monkeypatch.setattr(ready_bundles, "_v2_ready_custody", change_checkpoint)
+    monkeypatch.setattr(ready_custody, "v2_ready_custody", change_checkpoint)
     with pytest.raises(ReadyBundleError, match="changed before retirement"):
         retire_acknowledged_public_audio_v2(ready, database, checkpoint)
     entry = database.get(StateKind.READY_PUBLICATION, artifact.bundle_id)
@@ -728,8 +726,8 @@ def test_v2_digest_yields_after_first_megabyte() -> None:
         checks += 1
         return checks > 1
 
-    with pytest.raises(ready_bundles._ReadyMaintenanceDeferredError):
-        ready_bundles._digest(cast(Path, path), should_defer)
+    with pytest.raises(ready_storage.ReadyMaintenanceDeferredError):
+        ready_storage.digest(cast(Path, path), should_defer)
     assert path.stream.bytes_read == 1024 * 1024
 
 
@@ -922,12 +920,12 @@ def test_legacy_unknown_stage_and_replay_survive_current_clock_upgrade(
     source = _source(store, "a" * 32, 10, 2)
     legacy = ClockState((ClockRange(10, 12, None, None, "unknown", "old"),))
     database.put(StateKind.CLOCK, "current", legacy.to_payload())
-    original = ready_bundles._materialize_v2_stage_with_failure_latch
+    original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("interrupted after reservation")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
     with pytest.raises(ReadyBundleError, match="after reservation"):
         finalize_public_audio_v2(store, (source,), ready, _options(legacy, 12))
     with closing(database.open_connection(read_only=True)) as connection:
@@ -947,12 +945,12 @@ def test_legacy_unknown_stage_and_replay_survive_current_clock_upgrade(
     assert stage is not None and proof is not None
     assert isinstance(stage[1], bytes)
     assert hashlib.sha256(stage[1]).hexdigest() == stage[2]
-    frozen_projection_sha = ready_bundles._v2_descriptor_basis(stage[1])[3]
+    frozen_projection_sha = ready_custody.v2_descriptor_basis(stage[1])[3]
 
     clock = ClockStateStore(database)
     clock.prepare(ClockIntent("new", "prepared", 100, 200, 0.0, 12))
     assert clock.state().causal_uncertainty == ((10, 12),)
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
     artifact = finalize_public_audio_v2(store, (source,), ready, _options(clock.state(), 12)).published[0]
     audio = (artifact.path / "audio.ogg").read_bytes()
     manifest = (artifact.path / "manifest.json").read_bytes()
@@ -966,7 +964,7 @@ def test_legacy_unknown_stage_and_replay_survive_current_clock_upgrade(
             ).fetchone()
             == proof
         )
-    assert ready_bundles._v2_descriptor_basis(stage[1])[3] == frozen_projection_sha
+    assert ready_custody.v2_descriptor_basis(stage[1])[3] == frozen_projection_sha
 
     assert (
         finalize_public_audio_v2(

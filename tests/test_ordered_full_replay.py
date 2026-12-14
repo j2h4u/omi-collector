@@ -7,7 +7,12 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ordered_full_replay, ordered_payloads, ready_bundles
+from omi_collector.capture.adapters import (
+    historical_reconciliation,
+    ordered_full_replay,
+    ordered_payloads,
+    ready_bundles,
+)
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.domain.clock_state import ClockState
@@ -44,7 +49,7 @@ def _seed(
 def test_complete_replay_survives_ack_restart_and_preserves_audio(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         payload = _seed(store, db, tmp_path)
@@ -75,7 +80,7 @@ def test_complete_replay_survives_ack_restart_and_preserves_audio(
 
 
 def test_replay_receipt_tampering_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         payload = _seed(store, db, tmp_path)
@@ -91,7 +96,7 @@ def test_replay_receipt_tampering_fails_closed(tmp_path: Path, monkeypatch: pyte
 
 
 def test_changed_source_refuses_to_create_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         payload = _seed(store, db, tmp_path)
@@ -103,7 +108,7 @@ def test_changed_source_refuses_to_create_receipt(tmp_path: Path, monkeypatch: p
 
 
 def test_nonmatching_source_needs_ordinary_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         payload = _seed(store, db, tmp_path, repeated=False)
@@ -117,7 +122,7 @@ def test_replay_scan_allows_concurrent_writer_commit(tmp_path: Path, monkeypatch
 
     from omi_collector.capture.domain.physical_recovery import PhysicalSpan
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     original_read = ordered_full_replay.read_physical_span
     writes: list[bool] = []
@@ -147,7 +152,7 @@ def test_replay_refuses_custody_change_between_scan_and_commit(tmp_path: Path, m
 
     from omi_collector.capture.domain.physical_recovery import PhysicalSpan
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     original_read = ordered_full_replay.read_physical_span
     changed: list[bool] = []

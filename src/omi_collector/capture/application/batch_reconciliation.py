@@ -18,7 +18,7 @@ from typing import Never
 from ..domain.ring_protocol import RECORD_SIZE, DoneNotification, RingInfo
 from ..domain.transfer_arena import TransferArena
 from . import batch_machine, collector
-from .owned_work import invoke_owned
+from .owned_work import invoke_owned, joined_to_thread
 from .ports import (
     AttemptDescriptorShape,
     BatchWriterPort,
@@ -30,17 +30,16 @@ from .ports import (
 )
 from .quality_metrics import SequenceLossMetric, SessionQuality, utc_timestamp
 from .ring_transport import RingSession
-from .session_lifecycle import (
+from .session_policy import (
     InfoReader,
     OpportunisticOptions,
     OpportunisticSyncError,
     RetryPolicy,
     SessionPhaseState,
-    joined_to_thread,
 )
-from .session_lifecycle import bounded as _bounded
-from .session_lifecycle import report_activity as _report_activity
-from .session_lifecycle import report_finalization_error as _report_finalization_error
+from .session_reporting import bounded as _bounded
+from .session_reporting import report_activity as _report_activity
+from .session_reporting import report_finalization_error as _report_finalization_error
 from .stop_intent import StopIntent
 from .storage_fault import FatalInternalAudioStorageError, TransientInternalAudioStorageError
 
@@ -411,13 +410,17 @@ async def _ensure_batch(current: RingInfo, run: _Run, state: _State) -> _Batch |
     return batch
 
 
-def _pending_incompatible(current: RingInfo, pending: AttemptDescriptorShape, durable_next: int | None) -> bool:
-    end = pending.start_sequence + pending.packet_count
-    cursor_ahead = (
+def _is_cursor_ahead(current: RingInfo, end: int, durable_next: int | None) -> bool:
+    return (
         durable_next is not None
         and durable_next < current.read_sequence <= current.write_sequence
         and end <= current.write_sequence
     )
+
+
+def _pending_incompatible(current: RingInfo, pending: AttemptDescriptorShape, durable_next: int | None) -> bool:
+    end = pending.start_sequence + pending.packet_count
+    cursor_ahead = _is_cursor_ahead(current, end, durable_next)
     return (
         current.read_sequence < pending.start_sequence
         or (current.read_sequence > end and not cursor_ahead)
@@ -437,21 +440,13 @@ def _batch_bounds(
         return start, min(current.write_sequence, start + policy.batch_records)
     start = pending.start_sequence
     end = start + pending.packet_count
+    cursor_ahead = _is_cursor_ahead(current, end, durable_next)
     if current.read_sequence < start:
         raise CursorRegressionError(f"device cursor {current.read_sequence} regressed before batch start {start}")
-    if current.read_sequence > end and not (
-        durable_next is not None
-        and durable_next < current.read_sequence <= current.write_sequence
-        and end <= current.write_sequence
-    ):
+    if current.read_sequence > end and not cursor_ahead:
         raise ConcurrentAdvanceError(f"device cursor {current.read_sequence} passed batch end {end}")
     if current.write_sequence < end:
         raise BatchUnavailableError("device write sequence fell below the bounded batch end")
-    cursor_ahead = (
-        durable_next is not None
-        and durable_next < current.read_sequence <= current.write_sequence
-        and end <= current.write_sequence
-    )
     if current.unread_packets == 0 and current.read_sequence != end and not cursor_ahead:
         raise CursorConsistencyError("pending batch is not at its complete device end")
     return start, end
@@ -579,7 +574,7 @@ async def _advance_batch(
     _check_stop_intent(run.options.stop_intent)
     current = await info(session)
     await _report_activity(run.options.activity, "advancing")
-    action = batch_machine.CursorAction(_advance_action(current, batch))
+    action = classify_advance_cursor(current, batch.start, batch.end)
     decision = batch_machine.transition(_batch_milestone(batch), batch_machine.Event.FRESH_INFO, action)
     if decision.command is batch_machine.Command.REJECT:
         raise _sealed_cursor_rejection(current, batch, action, "fresh INFO before ADVANCE")
@@ -605,7 +600,7 @@ async def _advance_batch(
         raise
     _check_stop_intent(run.options.stop_intent)
     confirmed = await info(session)
-    action = batch_machine.CursorAction(_advance_action(confirmed, batch))
+    action = classify_advance_cursor(confirmed, batch.start, batch.end)
     decision = batch_machine.transition(_batch_milestone(batch), batch_machine.Event.ADVANCE_ACK_INFO, action)
     if decision.command is batch_machine.Command.REJECT:
         raise _sealed_cursor_rejection(confirmed, batch, action, "INFO after ADVANCE acknowledgment")
@@ -783,7 +778,7 @@ async def _publish_cursor_ahead(
 ) -> _PrefixPublished:
     options = run.options
     cursor = current.read_sequence
-    if not durable_next < cursor <= current.write_sequence or batch.end > current.write_sequence:
+    if not _is_cursor_ahead(current, batch.end, durable_next):
         raise CursorConsistencyError(f"device cursor {cursor} passed durable prefix {durable_next}")
     # No READ is legal after the device cursor passed the durable prefix.
     # Publish the authenticated prefix directly from the prepared writer.
@@ -1015,19 +1010,20 @@ def _continue_after_reconcile_restart(state: _State) -> None:
     # The next connected step obtains a fresh INFO and starts at its cursor.
 
 
-def _advance_action(current: RingInfo, batch: _Batch) -> str:
+def classify_advance_cursor(current: RingInfo, start: int, end: int) -> batch_machine.CursorAction:
+    """Classify a fresh device cursor relative to an admitted batch range."""
     if current.read_sequence > current.write_sequence:
         raise ConcurrentAdvanceError("device cursor passed its write sequence")
-    if current.write_sequence < batch.end:
-        return "expired"
+    if current.write_sequence < end:
+        return batch_machine.CursorAction.EXPIRED
     cursor = current.read_sequence
-    if cursor < batch.start:
-        return "regressed"
-    if cursor == batch.end:
-        return "confirmed"
-    if cursor > batch.end:
-        return "ahead"
-    return "repeat"
+    if cursor < start:
+        return batch_machine.CursorAction.REGRESSED
+    if cursor == end:
+        return batch_machine.CursorAction.CONFIRMED
+    if cursor > end:
+        return batch_machine.CursorAction.AHEAD
+    return batch_machine.CursorAction.REPEAT
 
 
 def _check_stop_intent(stop_intent: StopIntent | None) -> None:

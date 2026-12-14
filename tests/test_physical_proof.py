@@ -7,7 +7,7 @@ import pytest
 
 from omi_collector.capture.adapters.physical_audio import prepare_physical_audio
 from omi_collector.capture.adapters.physical_proof import prepare_physical_proof
-from omi_collector.capture.adapters.ready_bundles import _v2_proof_content_sha256, _V2ProofContent
+from omi_collector.capture.adapters.ready_storage import V2ProofContent, v2_proof_content_sha256
 from omi_collector.capture.domain.replay_proof import unpack_normalization_runs, unpack_page_index
 from test_physical_audio import _fixture, _read, _sha
 from test_public_audio_v2_integration import _record
@@ -27,7 +27,7 @@ def test_physical_proof_binds_records_and_seam_without_synthetic_record() -> Non
             (0, 1, 2),
             (1, 2, 2),
         ]
-        content = _V2ProofContent(
+        content = V2ProofContent(
             "a" * 64,
             1,
             audio.audio.sha256,
@@ -40,9 +40,9 @@ def test_physical_proof_binds_records_and_seam_without_synthetic_record() -> Non
             proof.packed_runs,
             proof.descriptor,
         )
-        baseline = _v2_proof_content_sha256(content)
-        assert baseline != _v2_proof_content_sha256(
-            _V2ProofContent(
+        baseline = v2_proof_content_sha256(content)
+        assert baseline != v2_proof_content_sha256(
+            V2ProofContent(
                 "a" * 64,
                 1,
                 audio.audio.sha256,

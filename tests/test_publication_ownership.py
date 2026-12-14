@@ -18,11 +18,8 @@ from omi_collector.capture.adapters.ready_closures import ReadyClosure
 from omi_collector.capture.adapters.staging_contract import FatalInternalAudioStorageError
 from omi_collector.capture.adapters.staging_filesystem import DeviceLock
 from omi_collector.capture.adapters.staging_writer import StagingWriter
-from omi_collector.capture.application.quarantine_maintenance import (
-    QuarantineMaintenance,
-    _CleanupPhase,
-    _CleanupState,
-)
+from omi_collector.capture.application.maintenance_backoff import CleanupPhase, CleanupState
+from omi_collector.capture.application.quarantine_maintenance import QuarantineMaintenance
 from omi_collector.capture.domain.ready_machine import PublicationAction, Wake
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
 from omi_collector.config import CollectorConfig, ReadyConfig, RetryConfig
@@ -219,7 +216,7 @@ def test_clock_mutation_lease_reuses_current_publication_lease_and_falls_back_af
             yield lease
 
     def publish_unlocked() -> ReadyOutcome:
-        publication_leases.append(store._filesystem._active_lease)
+        publication_leases.append(store._filesystem.active_lease)
         return published
 
     monkeypatch.setattr(store, "device_lock", tracked_device_lock)
@@ -348,7 +345,7 @@ def test_cleanup_compaction_owns_lease_and_publication_does_not_compact(
     seen: list[DeviceLock | None] = []
 
     def vacuum(_state_db: object, _generation: int, _interrupt: Event, _should_defer: Callable[[], bool]) -> str:
-        lease = store._filesystem._active_lease
+        lease = store._filesystem.active_lease
         assert lease is not None
         lease.require_active()
         seen.append(lease)
@@ -471,7 +468,7 @@ def test_capture_interrupts_and_joins_compaction_before_visit(tmp_path: Path, mo
     monkeypatch.setattr(store, "begin_ready_visit", begin_visit)
 
     async def scenario() -> None:
-        maintenance._cleanup_state = _CleanupState(_CleanupPhase.WAITING, 0)
+        maintenance._cleanup_state = CleanupState(CleanupPhase.WAITING, 0)
         cleanup = asyncio.create_task(maintenance.run_once(lambda: False))
         assert await asyncio.to_thread(entered.wait, 5)
         capture = asyncio.create_task(maintenance.enter_capture_priority())
@@ -598,3 +595,35 @@ def test_input_change_during_compaction_runs_followup_publication(
     finally:
         release.set()
         thread.join(timeout=5)
+
+
+def test_debug_publication_failure_logs_bounded_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from omi_collector.capture.adapters import publication_coordinator
+
+    events: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        publication_coordinator,
+        "debug_event",
+        lambda event, **fields: events.append((event, fields)),
+    )
+    some_path = tmp_path / "some-path"
+    fallback_path = tmp_path / "fallback"
+    publication_coordinator.debug_publication_failure(
+        OSError(5, "io", str(some_path).encode()),
+        phase="publish",
+    )
+    publication_coordinator.debug_publication_failure(
+        RuntimeError("boom"),
+        phase="compact",
+        path=fallback_path,
+    )
+    assert events == [
+        (
+            "ready_publication_failure",
+            {"phase": "publish", "error_type": "OSError", "errno": 5, "path": str(some_path)},
+        ),
+        (
+            "ready_publication_failure",
+            {"phase": "compact", "error_type": "RuntimeError", "errno": None, "path": str(fallback_path)},
+        ),
+    ]

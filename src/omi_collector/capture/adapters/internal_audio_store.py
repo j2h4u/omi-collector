@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import os
 import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from typing import Final, NoReturn, Protocol, cast
 
 from ...config import MAX_WRITER_CHUNK_RECORDS
 from ..application.storage_fault import FatalInternalAudioStorageError, TransientInternalAudioStorageError
-from ..domain.clock_state import ClockState
 from ..domain.internal_audio_machine import (
     AudioAction,
     AudioEvent,
@@ -34,17 +32,14 @@ from ..domain.internal_audio_machine import (
 )
 from ..domain.opus_duration import inspect_mono_20ms_record
 from ..domain.quarantine_disposition import classify_conflict
-from .clock_segments import ClockSegmentMap
 from .collector_state_db import (
     StateDB,
     StateDBError,
     StateTransaction,
-    _decode,
-    _encode,
-    install_audio_schema,
     raise_if_sqlite_corrupt,
     raise_if_sqlite_storage_fault,
 )
+from .collector_state_schema import install_audio_schema
 from .damage_alerts import enroll_new_damage_incident, record_damage_outcome, record_interrupted_recovery
 
 __all__ = [
@@ -60,15 +55,17 @@ __all__ = [
     "DrainCheckpoint",
     "InternalAudioStore",
     "InternalAudioStoreError",
+    "TailConflict",
+    "TailDecision",
     "authenticate_capture_source",
+    "authenticated_record_bytes",
     "capture_space_requirement",
-    "clock_mapping_revision",
     "decode_sequence",
     "decode_uint64",
     "encode_sequence",
     "encode_uint64",
     "install_audio_schema",
-    "refresh_utc_projection",
+    "resolve_tail_decision",
     "validate_source_stream",
 ]
 
@@ -91,7 +88,6 @@ _DEFAULT_TERMINAL_RETENTION_SECONDS: Final = 72.0 * 60.0 * 60.0
 
 _SOURCE_TYPES = frozenset({"attempt", "draft", "quarantine"})
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-_DEFAULT_CLOCK_PAYLOAD = _encode(ClockState().to_payload())
 
 
 class InternalAudioStoreError(StateDBError):
@@ -218,6 +214,36 @@ class _CreateRequest:
     generation: int
 
 
+@dataclass(frozen=True, slots=True)
+class _DrainRecoveryRequest:
+    source: CaptureSource
+    expected: int
+    records: tuple[CaptureRecord, ...]
+    new_count: int
+    digest: str
+    tail: CaptureTail | None
+    previous_tail: CaptureTail | None
+
+
+@dataclass(frozen=True, slots=True)
+class TailConflict:
+    """Pure conflict descriptor raised when a tail disagrees with durable audio."""
+
+    byte_offset: int
+    rejected: bytes
+    message: str
+    reason: str = "tail_mismatch"
+
+
+@dataclass(frozen=True, slots=True)
+class TailDecision:
+    """Pure outcome of resolving an incoming partial tail against durable state."""
+
+    desired: CaptureTail | None = None
+    conflict: TailConflict | None = None
+    needs_replay_ordinal: int | None = None
+
+
 class _HashState(Protocol):
     def update(self, data: bytes, /) -> None: ...
 
@@ -265,131 +291,6 @@ def validate_source_stream(
     if expected_sha256 is not None and result[1] != _sha256(expected_sha256):
         raise InternalAudioStoreError("source stream digest does not match checkpoint")
     return result
-
-
-def clock_mapping_revision(state_db: StateDB) -> str:
-    """Hash the exact authoritative clock payload bytes used by SQL clients."""
-
-    try:
-        with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
-            payload = _clock_payload_text(connection)
-        return hashlib.sha256((payload if payload is not None else _DEFAULT_CLOCK_PAYLOAD).encode("utf-8")).hexdigest()
-    except (OSError, sqlite3.DatabaseError, StateDBError, UnicodeError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise InternalAudioStoreError("clock mapping revision could not be read") from error
-
-
-def refresh_utc_projection(state_db: StateDB, *, chunk_limit: int = DEFAULT_CHUNK_LIMIT) -> int:
-    """Refresh at most one indexed chunk of stale unpublished UTC projections."""
-
-    limit = _chunk_limit(chunk_limit)
-    payload, revision, segments = _clock_projection_snapshot(state_db)
-    try:
-        with state_db.access():
-            connection = state_db.open_connection()
-            try:
-                state_db.begin_write(connection)
-                if _clock_payload_text(connection) != payload:
-                    connection.commit()
-                    return 0
-                rows = _stale_projection_rows(connection, revision, limit)
-                for source_id, ordinal, sequence_start, device_timestamp, old_revision in rows:
-                    utc_timestamp = _project_utc_timestamp(
-                        segments,
-                        decode_sequence(sequence_start) + ordinal,
-                        device_timestamp,
-                    )
-                    changed = connection.execute(
-                        "UPDATE capture_record SET utc_timestamp = ?, mapping_revision = ? "
-                        "WHERE source_id = ? AND ordinal = ? AND mapping_revision IS ? "
-                        "AND EXISTS (SELECT 1 FROM capture_source "
-                        "WHERE capture_source.source_id = capture_record.source_id "
-                        "AND capture_source.lifecycle NOT IN ('covered','retiring'))",
-                        (utc_timestamp, revision, source_id, ordinal, old_revision),
-                    )
-                    try:
-                        if changed.rowcount != 1:
-                            raise InternalAudioStoreError("UTC projection row changed during refresh")
-                    finally:
-                        changed.close()
-                connection.commit()
-                return len(rows)
-            except BaseException as error:
-                state_db._rollback_managed_write(connection, error)
-                raise
-            finally:
-                state_db._close_managed_write(connection)
-    except InternalAudioStoreError:
-        raise
-    except (OSError, sqlite3.DatabaseError, StateDBError, UnicodeError, TypeError, ValueError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise InternalAudioStoreError("UTC projection refresh failed") from error
-
-
-def _clock_projection_snapshot(state_db: StateDB) -> tuple[str | None, str, ClockSegmentMap]:
-    try:
-        with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
-            payload = _clock_payload_text(connection)
-        authoritative = payload if payload is not None else _DEFAULT_CLOCK_PAYLOAD
-        state = ClockState.from_payload(_decode(authoritative))
-        return payload, hashlib.sha256(authoritative.encode("utf-8")).hexdigest(), ClockSegmentMap.from_state(state)
-    except (OSError, sqlite3.DatabaseError, StateDBError, UnicodeError, TypeError, ValueError) as error:
-        raise_if_sqlite_storage_fault(error)
-        raise InternalAudioStoreError("clock mapping snapshot is invalid") from error
-
-
-def _clock_payload_text(connection: sqlite3.Connection) -> str | None:
-    row = _fetchone(connection.execute("SELECT payload FROM state WHERE kind = 'clock' AND id = 'current'"))
-    if row is None:
-        return None
-    payload = cast(object, row[0])
-    if not isinstance(payload, str):
-        raise InternalAudioStoreError("clock mapping payload is invalid")
-    return payload
-
-
-def _stale_projection_rows(
-    connection: sqlite3.Connection, revision: str, limit: int
-) -> tuple[tuple[str, int, bytes, int, str | None], ...]:
-    rows: list[tuple[str, int, bytes, int, str | None]] = []
-    predicates: tuple[tuple[str, tuple[object, ...]], ...] = (
-        ("record.mapping_revision IS NULL", ()),
-        ("record.mapping_revision < ?", (revision,)),
-        ("record.mapping_revision > ?", (revision,)),
-    )
-    for predicate, parameters in predicates:
-        remaining = limit - len(rows)
-        if remaining == 0:
-            break
-        selected = _fetchall(
-            connection.execute(
-                "SELECT record.source_id, record.ordinal, source.sequence_start, "
-                "record.device_timestamp, record.mapping_revision "
-                "FROM capture_record AS record JOIN capture_source AS source USING (source_id) "
-                f"WHERE {predicate} AND source.lifecycle NOT IN ('covered','retiring') "
-                "ORDER BY record.mapping_revision, record.source_id, record.ordinal LIMIT ?",
-                (*parameters, remaining),
-            )
-        )
-        rows.extend(
-            (
-                cast(str, row[0]),
-                cast(int, row[1]),
-                cast(bytes, row[2]),
-                cast(int, row[3]),
-                cast(str | None, row[4]),
-            )
-            for row in selected
-        )
-    return tuple(rows)
-
-
-def _project_utc_timestamp(segments: ClockSegmentMap, sequence: int, device_timestamp: int) -> int | None:
-    projected = segments.utc_for(sequence, device_timestamp)
-    if projected is None:
-        return None
-    normalized = math.floor(projected + 0.5)
-    return normalized if 0 <= normalized <= MAX_PROTOCOL_UINT32 else None
 
 
 def read_capture_source(state_db: StateDB, source_id: str) -> CaptureSource | None:
@@ -467,15 +368,17 @@ def _scan_authenticated_records(
             return count, digest.hexdigest(), None
         for ordinal_value, timestamp_value, payload_value in rows:
             try:
-                digest.update(_authenticated_record_bytes(ordinal_value, timestamp_value, payload_value, count))
+                digest.update(authenticated_record_bytes(ordinal_value, timestamp_value, payload_value, count))
             except CaptureSourceIntegrityError as error:
                 return count, digest.hexdigest(), error
             count += 1
 
 
-def _authenticated_record_bytes(
+def authenticated_record_bytes(
     ordinal_value: object, timestamp_value: object, payload_value: object, expected: int
 ) -> bytes:
+    """Validate one raw record row against its expected ordinal and return wire bytes."""
+
     if type(ordinal_value) is not int or not 0 <= ordinal_value <= MAX_PROTOCOL_UINT32:
         raise CaptureSourceIntegrityError("source record ordinal is invalid")
     ordinal = ordinal_value
@@ -1057,7 +960,7 @@ class InternalAudioStore:
         previous = self._read_tail(source.source_id)
         if self._replay_tail_conflicts(source, checkpoint.tail):
             return self._start_replay_observation(source, expected, _UnconfirmedDrain((), checkpoint.tail, False))
-        desired = self._resolve_tail(source, previous, checkpoint.tail, source.committed_count, ())
+        desired = self._resolve_tail(source, previous, checkpoint.tail, ())
         if desired == previous:
             return source.committed_count
         self._commit_replay_tail(source, previous, desired)
@@ -1088,7 +991,7 @@ class InternalAudioStore:
         desired_tail = (
             self._unconfirmed_tail(previous_tail, parsed, unconfirmed)
             if unconfirmed
-            else self._resolve_tail(source, previous_tail, tail, new_count, parsed)
+            else self._resolve_tail(source, previous_tail, tail, parsed)
         )
         connection = self._require_connection()
         try:
@@ -1120,7 +1023,8 @@ class InternalAudioStore:
                 raise_if_sqlite_storage_fault(error)
                 raise InternalAudioStoreError("observation transaction was not confirmed durable") from error
             return self._recover_ambiguous(
-                source, expected, parsed, new_count, digest, desired_tail, previous_tail, error
+                _DrainRecoveryRequest(source, expected, parsed, new_count, digest, desired_tail, previous_tail),
+                error,
             )
         return new_count
 
@@ -1271,7 +1175,7 @@ class InternalAudioStore:
         verified_digest = (
             source.committed_sha256
             if verified_count == source.committed_count
-            else self._prefix_digest(source.source_id, verified_count)
+            else self.prefix_digest(source.source_id, verified_count)
         )
         connection = self._require_connection()
         try:
@@ -1446,18 +1350,20 @@ class InternalAudioStore:
                 checkpoint_digest = (
                     source.committed_sha256
                     if checkpoint_count == source.committed_count
-                    else self._prefix_digest(source.source_id, checkpoint_count)
+                    else self.prefix_digest(source.source_id, checkpoint_count)
                 )
                 if expected_sha256 != checkpoint_digest:
                     raise InternalAudioStoreError("drain replay checkpoint conflicts with accepted source")
             previous_tail = self._read_tail(source.source_id)
-            desired_tail = self._resolve_tail(source, previous_tail, tail, source.committed_count, ())
+            desired_tail = self._resolve_tail(source, previous_tail, tail, ())
             if desired_tail != previous_tail:
                 self._commit_replay_tail(source, previous_tail, desired_tail)
             return source.committed_count
         return self._append_drain(source, source.committed_count, suffix, expected_sha256, tail)
 
-    def _prefix_digest(self, source_id: str, count: int) -> str:
+    def prefix_digest(self, source_id: str, count: int) -> str:
+        """Compute the SHA-256 digest over the contiguous prefix [0, count)."""
+
         source_id = _source_id(source_id)
         digest = hashlib.sha256()
         after_ordinal = -1
@@ -1500,13 +1406,15 @@ class InternalAudioStore:
         except sqlite3.DatabaseError as error:
             self._rollback_after_error(error)
             self._recover_ambiguous(
-                source,
-                source.committed_count,
-                (),
-                source.committed_count,
-                source.committed_sha256,
-                desired,
-                previous,
+                _DrainRecoveryRequest(
+                    source,
+                    source.committed_count,
+                    (),
+                    source.committed_count,
+                    source.committed_sha256,
+                    desired,
+                    previous,
+                ),
                 error,
             )
 
@@ -1658,52 +1566,20 @@ class InternalAudioStore:
         source: CaptureSource,
         previous: CaptureTail | None,
         incoming: CaptureTail | None,
-        new_count: int,
         appended: tuple[CaptureRecord, ...],
     ) -> CaptureTail | None:
-        _validate_tail(incoming, source, new_count)
-        self._check_previous_tail(source, previous, new_count, appended)
-        if incoming is not None and incoming.complete_high_water < new_count:
-            ordinal = incoming.complete_high_water
-            if ordinal < source.committed_count:
-                page = self.read_record_page(source.source_id, ordinal - 1, 1)
-                if len(page) != 1 or page[0].ordinal != ordinal:
-                    raise InternalAudioStoreError("accepted row for replay tail is missing")
-                full_record = page[0].raw_bytes
-            else:
-                full_record = appended[ordinal - source.committed_count].raw_bytes
-            self._assert_tail_prefix(source, incoming, full_record)
-            incoming = None
-        if incoming is None:
-            return previous if new_count == source.committed_count else None
-        if previous is None or incoming.byte_offset > previous.byte_offset:
-            return incoming
-        if incoming.byte_offset < previous.byte_offset:
-            return previous
-        if previous.data[: len(incoming.data)] != incoming.data[: len(previous.data)]:
-            self._block_replay_conflict(source, incoming.byte_offset, incoming.data, reason="tail_mismatch")
-            raise InternalAudioStoreError("replayed tail conflicts with accepted bytes")
-        return incoming if len(incoming.data) > len(previous.data) else previous
-
-    def _check_previous_tail(
-        self,
-        source: CaptureSource,
-        previous: CaptureTail | None,
-        new_count: int,
-        appended: tuple[CaptureRecord, ...],
-    ) -> None:
-        if previous is None:
-            return
-        if previous.byte_offset != source.committed_count * AUDIO_RECORD_SIZE:
-            raise InternalAudioStoreError("stored tail is not at the committed frontier")
-        if new_count > source.committed_count:
-            self._assert_tail_prefix(source, previous, appended[0].raw_bytes)
-
-    def _assert_tail_prefix(self, source: CaptureSource, tail: CaptureTail, full_record: bytes) -> None:
-        if full_record.startswith(tail.data):
-            return
-        self._block_replay_conflict(source, tail.byte_offset, full_record, reason="tail_mismatch")
-        raise InternalAudioStoreError("completed record conflicts with accepted tail")
+        decision = resolve_tail_decision(source, previous, incoming, appended)
+        if decision.needs_replay_ordinal is not None:
+            ordinal = decision.needs_replay_ordinal
+            page = self.read_record_page(source.source_id, ordinal - 1, 1)
+            if len(page) != 1 or page[0].ordinal != ordinal:
+                raise InternalAudioStoreError("accepted row for replay tail is missing")
+            decision = resolve_tail_decision(source, previous, incoming, appended, replay_record=page[0].raw_bytes)
+        if decision.conflict is not None:
+            conflict = decision.conflict
+            self._block_replay_conflict(source, conflict.byte_offset, conflict.rejected, reason=conflict.reason)
+            raise InternalAudioStoreError(conflict.message)
+        return decision.desired
 
     def _recheck_tail(self, connection: sqlite3.Connection, source_id: str, previous: CaptureTail | None) -> None:
         if self._tail_from_connection(connection, source_id) != previous:
@@ -1736,22 +1612,10 @@ class InternalAudioStore:
         else:
             connection.execute("DELETE FROM capture_tail WHERE source_id = ?", (source_id,))
 
-    def _recover_ambiguous(  # noqa: PLR0913, PLR0917
-        self,
-        source: CaptureSource,
-        expected: int,
-        records: tuple[CaptureRecord, ...],
-        new_count: int,
-        digest: str,
-        tail: CaptureTail | None,
-        previous_tail: CaptureTail | None,
-        error: sqlite3.DatabaseError,
-    ) -> int:
-        self._discard_digest(source.source_id)
+    def _inspect_ambiguous[T](self, label: str, reader: Callable[[], T]) -> T:
         try:
-            current, actual_tail, proposed_rows, authenticated = self._inspect_ambiguous_drain(
-                source, expected, records
-            )
+            self._reopen()
+            return reader()
         except (
             sqlite3.DatabaseError,
             StateDBError,
@@ -1759,27 +1623,38 @@ class InternalAudioStore:
             TransientInternalAudioStorageError,
         ) as inspection_error:
             raise_if_sqlite_corrupt(inspection_error)
-            self._fail_stop(f"ambiguous drain could not be inspected: {inspection_error}")
+            self._fail_stop(f"ambiguous {label} could not be inspected: {inspection_error}")
+
+    def _fail_rolled_back(self, message: str, error: sqlite3.DatabaseError) -> NoReturn:
+        raise_if_sqlite_storage_fault(error)
+        raise InternalAudioStoreError(message) from error
+
+    def _recover_ambiguous(self, request: _DrainRecoveryRequest, error: sqlite3.DatabaseError) -> int:
+        self._discard_digest(request.source.source_id)
+        current, actual_tail, proposed_rows, authenticated = self._inspect_ambiguous(
+            "drain",
+            lambda: self._inspect_ambiguous_drain(request.source, request.expected, request.records),
+        )
         if current is None or authenticated is None:
             self._fail_stop("source disappeared after ambiguous commit")
-        exact_rows = len(proposed_rows) == len(records) and all(
-            row.raw_bytes == value.raw_bytes for row, value in zip(proposed_rows, records, strict=True)
-        )
-        proposed = replace(source, committed_count=new_count, committed_sha256=digest)
-        if current == proposed and exact_rows and actual_tail == tail:
-            self._publish_digest(source.source_id, new_count, digest, authenticated)
-            return new_count
-        if current == source and not proposed_rows and actual_tail == previous_tail:
-            self._publish_digest(source.source_id, source.committed_count, source.committed_sha256, authenticated)
-            raise_if_sqlite_storage_fault(error)
-            raise InternalAudioStoreError("ambiguous drain was rolled back") from error
+        outcome = _reconcile_ambiguous_drain(request, current, actual_tail, proposed_rows)
+        if outcome == "committed":
+            self._publish_digest(request.source.source_id, request.new_count, request.digest, authenticated)
+            return request.new_count
+        if outcome == "rolled_back":
+            self._publish_digest(
+                request.source.source_id,
+                request.source.committed_count,
+                request.source.committed_sha256,
+                authenticated,
+            )
+            self._fail_rolled_back("ambiguous drain was rolled back", error)
         self._fail_stop("ambiguous drain commit could not be reconciled")
         raise AssertionError("fail-stop must raise")
 
     def _inspect_ambiguous_drain(
         self, source: CaptureSource, expected: int, records: tuple[CaptureRecord, ...]
     ) -> tuple[CaptureSource | None, CaptureTail | None, tuple[CaptureRecord, ...], _HashState | None]:
-        self._reopen()
         current = self.get_source(source.source_id)
         actual_tail = self._read_tail(source.source_id)
         proposed_rows = self.read_record_page(source.source_id, expected - 1, len(records)) if records else ()
@@ -1787,62 +1662,26 @@ class InternalAudioStore:
         return current, actual_tail, proposed_rows, authenticated
 
     def _recover_create(self, request: _CreateRequest, error: sqlite3.DatabaseError) -> CaptureSource:
-        try:
-            self._reopen()
-            source = self.get_source(request.source_id)
-        except (
-            sqlite3.DatabaseError,
-            StateDBError,
-            InternalAudioStoreError,
-            TransientInternalAudioStorageError,
-        ) as inspection_error:
-            raise_if_sqlite_corrupt(inspection_error)
-            self._fail_stop(f"ambiguous source creation could not be inspected: {inspection_error}")
-        expected = CaptureSource(
-            request.source_id,
-            request.source_type,
-            "prepared",
-            request.start,
-            request.limit,
-            None,
-            None,
-            None,
-            None,
-            request.generation,
-            request.start,
-            0,
-            0,
-            _EMPTY_SHA256,
-            None,
-        )
-        if source is not None and source == expected:
+        source = self._inspect_ambiguous("source creation", lambda: self.get_source(request.source_id))
+        if source is not None and source == _expected_created_source(request):
             return source
         if source is None:
-            raise_if_sqlite_storage_fault(error)
-            raise InternalAudioStoreError("ambiguous source creation was rolled back") from error
+            self._fail_rolled_back("ambiguous source creation was rolled back", error)
         self._fail_stop("ambiguous source creation could not be reconciled")
         raise AssertionError("fail-stop must raise")
 
     def _recover_seal(
         self, source: CaptureSource, proposed: CaptureSource, error: sqlite3.DatabaseError
     ) -> CaptureSource:
-        try:
-            self._reopen()
-            current = self.get_source(source.source_id)
-            tail = self._read_tail(source.source_id)
-        except (
-            sqlite3.DatabaseError,
-            StateDBError,
-            InternalAudioStoreError,
-            TransientInternalAudioStorageError,
-        ) as inspection_error:
-            raise_if_sqlite_corrupt(inspection_error)
-            self._fail_stop(f"ambiguous seal could not be inspected: {inspection_error}")
-        if current == proposed and tail is None:
+        current, tail = self._inspect_ambiguous(
+            "seal",
+            lambda: (self.get_source(source.source_id), self._read_tail(source.source_id)),
+        )
+        outcome = _reconcile_ambiguous_seal(source, proposed, current, tail)
+        if outcome == "committed":
             return proposed
-        if current == source and tail is None:
-            raise_if_sqlite_storage_fault(error)
-            raise InternalAudioStoreError("ambiguous seal was rolled back") from error
+        if outcome == "rolled_back":
+            self._fail_rolled_back("ambiguous seal was rolled back", error)
         self._fail_stop("ambiguous seal commit could not be reconciled")
         raise AssertionError("fail-stop must raise")
 
@@ -1895,7 +1734,7 @@ class InternalAudioStore:
         pending = sys.exception()
         self._failed = True
         try:
-            self.state_db._close_managed_write(connection)
+            self.state_db.close_managed_write(connection)
         finally:
             self._connection = None
             self._write_access = None
@@ -1970,6 +1809,127 @@ class InternalAudioStore:
         if self._connection is None:
             raise InternalAudioStoreError("audio store is closed")
         return self._connection
+
+
+def resolve_tail_decision(
+    source: CaptureSource,
+    previous: CaptureTail | None,
+    incoming: CaptureTail | None,
+    appended: tuple[CaptureRecord, ...],
+    *,
+    replay_record: bytes | None = None,
+) -> TailDecision:
+    """Resolve the next durable partial tail or replay conflict without I/O."""
+
+    new_count = source.committed_count + len(appended)
+    _validate_tail(incoming, source, new_count)
+    conflict = _previous_tail_conflict(source, previous, appended)
+    if conflict is not None:
+        return TailDecision(conflict=conflict)
+    if incoming is not None and incoming.complete_high_water < new_count:
+        ordinal = incoming.complete_high_water
+        if ordinal < source.committed_count:
+            if replay_record is None:
+                return TailDecision(needs_replay_ordinal=ordinal)
+            full_record = replay_record
+        else:
+            full_record = appended[ordinal - source.committed_count].raw_bytes
+        if not full_record.startswith(incoming.data):
+            return TailDecision(
+                conflict=TailConflict(
+                    incoming.byte_offset,
+                    full_record,
+                    "completed record conflicts with accepted tail",
+                )
+            )
+        incoming = None
+    return _merge_tail_decision(previous, incoming, has_appended=bool(appended))
+
+
+def _previous_tail_conflict(
+    source: CaptureSource, previous: CaptureTail | None, appended: tuple[CaptureRecord, ...]
+) -> TailConflict | None:
+    if previous is None:
+        return None
+    if previous.byte_offset != source.committed_count * AUDIO_RECORD_SIZE:
+        raise InternalAudioStoreError("stored tail is not at the committed frontier")
+    if appended and not appended[0].raw_bytes.startswith(previous.data):
+        return TailConflict(
+            previous.byte_offset,
+            appended[0].raw_bytes,
+            "completed record conflicts with accepted tail",
+        )
+    return None
+
+
+def _merge_tail_decision(
+    previous: CaptureTail | None, incoming: CaptureTail | None, *, has_appended: bool
+) -> TailDecision:
+    if incoming is None:
+        return TailDecision(desired=None if has_appended else previous)
+    if previous is None or incoming.byte_offset > previous.byte_offset:
+        return TailDecision(desired=incoming)
+    if incoming.byte_offset < previous.byte_offset:
+        return TailDecision(desired=previous)
+    if previous.data[: len(incoming.data)] != incoming.data[: len(previous.data)]:
+        return TailDecision(
+            conflict=TailConflict(
+                incoming.byte_offset,
+                incoming.data,
+                "replayed tail conflicts with accepted bytes",
+            )
+        )
+    return TailDecision(desired=incoming if len(incoming.data) > len(previous.data) else previous)
+
+
+def _expected_created_source(request: _CreateRequest) -> CaptureSource:
+    return CaptureSource(
+        request.source_id,
+        request.source_type,
+        "prepared",
+        request.start,
+        request.limit,
+        None,
+        None,
+        None,
+        None,
+        request.generation,
+        request.start,
+        0,
+        0,
+        _EMPTY_SHA256,
+        None,
+    )
+
+
+def _reconcile_ambiguous_drain(
+    request: _DrainRecoveryRequest,
+    current: CaptureSource,
+    actual_tail: CaptureTail | None,
+    proposed_rows: tuple[CaptureRecord, ...],
+) -> str:
+    exact_rows = len(proposed_rows) == len(request.records) and all(
+        row.raw_bytes == value.raw_bytes for row, value in zip(proposed_rows, request.records, strict=True)
+    )
+    proposed = replace(request.source, committed_count=request.new_count, committed_sha256=request.digest)
+    if current == proposed and exact_rows and actual_tail == request.tail:
+        return "committed"
+    if current == request.source and not proposed_rows and actual_tail == request.previous_tail:
+        return "rolled_back"
+    return "third_state"
+
+
+def _reconcile_ambiguous_seal(
+    source: CaptureSource,
+    proposed: CaptureSource,
+    current: CaptureSource | None,
+    tail: CaptureTail | None,
+) -> str:
+    if current == proposed and tail is None:
+        return "committed"
+    if current == source and tail is None:
+        return "rolled_back"
+    return "third_state"
 
 
 def _phase(source: CaptureSource) -> AudioPhase:

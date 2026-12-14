@@ -10,7 +10,7 @@ from threading import Event
 from time import monotonic
 from typing import Protocol
 
-from ...config import CLEANUP_INTERVAL_SECONDS, CLEANUP_WINDOW_SECONDS, DEFAULT_CONFIG, CollectorConfig
+from ...config import CLEANUP_INTERVAL_SECONDS, DEFAULT_CONFIG, CollectorConfig
 from ..domain.quarantine_machine import (
     QuarantineAction,
     QuarantineEvent,
@@ -20,6 +20,14 @@ from ..domain.quarantine_machine import (
     transition as quarantine_transition,
 )
 from ..domain.ring_protocol import RECORD_SIZE
+from .maintenance_backoff import (
+    CleanupEvent,
+    CleanupPhase,
+    CleanupState,
+    cleanup_transition,
+    next_quarantine_retry,
+)
+from .owned_work import join_owned, joined_to_thread
 from .ports import (
     AttemptDescriptorShape,
     CaptureRuntimePort,
@@ -29,13 +37,9 @@ from .ports import (
     StagingPort,
 )
 from .presence import PresenceEnd, PresenceWake
-from .session_lifecycle import (
-    ActivityCallback,
-    OpportunisticSyncError,
-    join_owned,
-    joined_to_thread,
-    report_activity,
-)
+from .publication_supervisor import PublicationTaskSupervisor
+from .session_policy import ActivityCallback, OpportunisticSyncError
+from .session_reporting import report_activity
 from .storage_fault import FatalInternalAudioStorageError
 from .visit_machine import RecoveryDisposition
 
@@ -61,64 +65,10 @@ class PendingStartupState:
     disposition: RecoveryDisposition = "empty"
 
 
-class _CleanupPhase(Enum):
-    WAITING = "waiting"
-    PUBLICATION = "publication"
-    ACK = "ack"
-    RAW = "raw"
-    EXPIRY = "expiry"
-    VACUUM = "vacuum"
-
-
-class _CleanupEvent(Enum):
-    WAKE = "wake"
-    ADVANCE = "advance"
-    DEFER = "defer"
-
-
 class _SalvageResult(Enum):
     CONTINUE = "continue"
     RETRY = "retry"
     DEFER = "defer"
-
-
-@dataclass(frozen=True, slots=True)
-class _CleanupState:
-    phase: _CleanupPhase
-    due_at: float
-    deadline: float = 0.0
-
-
-def _next_cleanup_due(due_at: float, now: float) -> float:
-    elapsed_windows = max(0, int((now - due_at) // CLEANUP_INTERVAL_SECONDS))
-    return due_at + (elapsed_windows + 1) * CLEANUP_INTERVAL_SECONDS
-
-
-def _cleanup_transition(state: _CleanupState, event: _CleanupEvent, now: float) -> _CleanupState:
-    """Order cleanup after a publication attempt within one hourly window."""
-    if not isinstance(state.phase, _CleanupPhase):
-        raise ValueError("unknown cleanup phase")
-    if not isinstance(event, _CleanupEvent):
-        raise ValueError("unknown cleanup event")
-    if event is _CleanupEvent.DEFER:
-        if state.phase is _CleanupPhase.WAITING:
-            return state
-        return _CleanupState(_CleanupPhase.WAITING, _next_cleanup_due(state.due_at, now))
-    if event is _CleanupEvent.WAKE:
-        if state.phase is _CleanupPhase.WAITING and now >= state.due_at:
-            return _CleanupState(_CleanupPhase.ACK, state.due_at, now + CLEANUP_WINDOW_SECONDS)
-        return state
-    next_phase = {
-        _CleanupPhase.ACK: _CleanupPhase.PUBLICATION,
-        _CleanupPhase.PUBLICATION: _CleanupPhase.RAW,
-        _CleanupPhase.RAW: _CleanupPhase.EXPIRY,
-        _CleanupPhase.EXPIRY: _CleanupPhase.VACUUM,
-    }.get(state.phase)
-    if state.phase is _CleanupPhase.WAITING:
-        raise ValueError("cleanup cannot advance before its hourly wake")
-    if next_phase is None:
-        return _CleanupState(_CleanupPhase.WAITING, _next_cleanup_due(state.due_at, now))
-    return _CleanupState(next_phase, state.due_at, state.deadline)
 
 
 class QuarantineMaintenance:
@@ -139,25 +89,38 @@ class QuarantineMaintenance:
         self._startup_state: PendingStartupState | None = None
         self._startup_state_bound = False
         self._maintenance_not_before = 0.0
-        self._cleanup_state = _CleanupState(_CleanupPhase.WAITING, monotonic() + CLEANUP_INTERVAL_SECONDS)
+        self._cleanup_state = CleanupState(CleanupPhase.WAITING, monotonic() + CLEANUP_INTERVAL_SECONDS)
         self._quarantine_retry_not_before = 0.0
         self._quarantine_retry_number = 0
-        self._publication_retry_handle: asyncio.TimerHandle | None = None
-        self._publication_retry_task: asyncio.Task[PublicationOutcomeShape] | None = None
-        self._background_effect_tasks: set[asyncio.Task[object]] = set()
-        self._publication_fatal: FatalInternalAudioStorageError | None = None
-        self._publication_fatal_event = asyncio.Event()
+        self._publication_supervisor = PublicationTaskSupervisor(
+            staging,
+            runtime,
+            run_publication=lambda: self._recover_and_publish(),
+            on_arm_timer=lambda: self._arm_publication_timer(),
+        )
+
+    @property
+    def _publication_retry_handle(self) -> asyncio.TimerHandle | None:
+        return self._publication_supervisor.retry_handle
+
+    @property
+    def _publication_retry_task(self) -> asyncio.Task[PublicationOutcomeShape] | None:
+        return self._publication_supervisor.retry_task
+
+    @property
+    def _publication_fatal(self) -> FatalInternalAudioStorageError | None:
+        return self._publication_supervisor.fatal_error
+
+    @property
+    def _publication_fatal_event(self) -> asyncio.Event:
+        return self._publication_supervisor.fatal_event
 
     def _raise_publication_fatal(self) -> None:
-        if self._publication_fatal is not None:
-            raise self._publication_fatal
+        self._publication_supervisor.raise_fatal()
 
     def record_storage_fatal(self, error: FatalInternalAudioStorageError) -> None:
         """Wake the owner when an auxiliary writer observes corrupt SQLite."""
-
-        if self._publication_fatal is None:
-            self._publication_fatal = error
-            self._publication_fatal_event.set()
+        self._publication_supervisor.record_storage_fatal(error)
 
     async def prepare_pending_startup(self) -> PendingStartupState:
         """Inspect and validate restart evidence exactly once."""
@@ -210,34 +173,7 @@ class QuarantineMaintenance:
         self._startup_state_bound = False
 
     async def _recover_and_publish(self) -> PublicationOutcomeShape:
-        self._raise_publication_fatal()
-        await joined_to_thread(self._staging.reconcile_sealed_framing)
-        task = asyncio.create_task(joined_to_thread(self._staging.recover_and_publish))
-        self._background_effect_tasks.add(task)
-        try:
-            outcome = await join_owned(task)
-        finally:
-            self._background_effect_tasks.discard(task)
-        state = getattr(outcome, "state", None)
-        if state == "published":
-            await joined_to_thread(self._runtime.debug_event, "ready_publication_published")
-        elif state == "blocked":
-            await joined_to_thread(
-                self._runtime.debug_event, "ready_publication_blocked", reason=getattr(outcome, "reason", None)
-            )
-        elif state == "transient":
-            await joined_to_thread(
-                self._runtime.debug_event, "ready_publication_transient", reason=getattr(outcome, "reason", None)
-            )
-        else:
-            await joined_to_thread(
-                self._runtime.debug_event, "ready_publication_waiting", reason=getattr(outcome, "reason", None)
-            )
-        # A successful publication can be followed by deferred compaction.
-        # The reducer owns that retry even when the publication result is published.
-        if self._staging.publication_retry_schedule() is not None:
-            self._arm_publication_timer()
-        return outcome
+        return await self._publication_supervisor.recover_and_publish()
 
     async def ensure_publication_ready(self) -> None:
         """Run one bounded local recovery attempt without blocking BLE forever."""
@@ -245,94 +181,22 @@ class QuarantineMaintenance:
 
     def schedule_publication_retry(self) -> None:
         """Dispatch the canonical owner after a durable input event."""
-        self._raise_publication_fatal()
-        if self._staging.publication_wake_admitted():
-            self._start_publication_retry()
+        self._publication_supervisor.schedule_retry()
 
     def _arm_publication_timer(self) -> None:
-        schedule = self._staging.publication_retry_schedule()
-        if schedule is None:
-            return
-        generation, deadline = schedule
-        if self._publication_retry_handle is not None:
-            self._publication_retry_handle.cancel()
-        self._publication_retry_handle = asyncio.get_running_loop().call_at(
-            deadline, self._publication_timer_fired, generation, deadline
-        )
-
-    def _cancel_publication_timer(self) -> None:
-        if self._publication_retry_handle is not None:
-            self._publication_retry_handle.cancel()
-            self._publication_retry_handle = None
-
-    async def _cancel_and_join_publication_tasks(self, task: asyncio.Task[object] | None) -> None:
-        if task is not None and not task.done():
-            task.cancel()
-        active = tuple(self._background_effect_tasks)
-        for effect in active:
-            effect.cancel()
-        if task is not None or active:
-            await join_owned(asyncio.gather(*(active + ((task,) if task is not None else ())), return_exceptions=True))
-
-    def _publication_timer_fired(self, generation: int, deadline: float) -> None:
-        self._publication_retry_handle = None
-        if self._publication_fatal is not None:
-            return
-        if self._staging.publication_timer_fired(generation, deadline):
-            self._start_publication_retry()
-        else:
-            self._arm_publication_timer()
-
-    def _start_publication_retry(self) -> None:
-        if self._publication_fatal is not None:
-            return
-        if self._publication_retry_task is not None and not self._publication_retry_task.done():
-            return
-        task = asyncio.create_task(self._recover_and_publish())
-        self._publication_retry_task = task
-        task.add_done_callback(self._consume_publication_retry)
-
-    def _consume_publication_retry(self, task: asyncio.Task[PublicationOutcomeShape]) -> None:
-        if self._publication_retry_task is task:
-            self._publication_retry_task = None
-        try:
-            task.result()
-        except FatalInternalAudioStorageError as error:
-            self.record_storage_fatal(error)
-            return
-        except asyncio.CancelledError:
-            pass
-        except Exception as error:  # noqa: BLE001 - unexpected retry failures remain visible
-            self._runtime.debug_exception("ready_publication_retry_failed", error)
-        if self._staging.publication_followup_due():
-            self._start_publication_retry()
+        self._publication_supervisor.arm_timer()
 
     async def enter_capture_priority(self) -> None:
         """Stop background publication and revoke stale drain permission before capture."""
-        self._raise_publication_fatal()
-        self._staging.publication_capture_begin()
-        try:
-            self._cancel_publication_timer()
-            await self._cancel_and_join_publication_tasks(self._publication_retry_task)
-            self._raise_publication_fatal()
-            self._staging.publication_quiesced()
-            await joined_to_thread(self._staging.begin_ready_visit)
-        except BaseException:
-            await self.exit_capture_priority()
-            raise
+        await self._publication_supervisor.enter_capture_priority()
 
     async def exit_capture_priority(self) -> None:
         """Release foreground priority and resume one deferred publication."""
-        if await joined_to_thread(self._staging.publication_capture_end):
-            self._start_publication_retry()
+        await self._publication_supervisor.exit_capture_priority()
 
     async def close(self) -> None:
         """Cancel and join local publication retry work before loop shutdown."""
-        self._staging.publication_shutdown()
-        self._cancel_publication_timer()
-        task = self._publication_retry_task
-        self._publication_retry_task = None
-        await self._cancel_and_join_publication_tasks(task)
+        await self._publication_supervisor.close()
 
     async def run_once(self, should_defer: Callable[[], bool]) -> None:
         """Run one cooperative terminal sweep and quarantine salvage pass."""
@@ -347,11 +211,11 @@ class QuarantineMaintenance:
         if should_defer():
             self._defer_cleanup_window()
             return
-        if self._cleanup_state.phase is _CleanupPhase.PUBLICATION:
+        if self._cleanup_state.phase is CleanupPhase.PUBLICATION:
             if getattr(outcome, "state", None) == "blocked" or self._cleanup_should_defer(should_defer):
                 self._defer_cleanup_window()
             else:
-                self._cleanup_state = _cleanup_transition(self._cleanup_state, _CleanupEvent.ADVANCE, monotonic())
+                self._cleanup_state = cleanup_transition(self._cleanup_state, CleanupEvent.ADVANCE, monotonic())
                 await self._run_cleanup_window(should_defer)
         if should_defer():
             return
@@ -363,44 +227,39 @@ class QuarantineMaintenance:
         await self._salvage_quarantine(should_defer)
 
     async def _begin_cleanup_window(self, should_defer: Callable[[], bool]) -> None:
-        if self._cleanup_state.phase is not _CleanupPhase.WAITING:
+        if self._cleanup_state.phase is not CleanupPhase.WAITING:
             self._defer_cleanup_window()
-        self._cleanup_state = _cleanup_transition(self._cleanup_state, _CleanupEvent.WAKE, monotonic())
+        self._cleanup_state = cleanup_transition(self._cleanup_state, CleanupEvent.WAKE, monotonic())
         self._raise_publication_fatal()
-        if self._cleanup_state.phase is _CleanupPhase.ACK:
+        if self._cleanup_state.phase is CleanupPhase.ACK:
             await self._run_cleanup_window(should_defer)
 
     def _cleanup_should_defer(self, should_defer: Callable[[], bool]) -> bool:
         return (
             should_defer()
             or self._staging.publication_maintenance_interrupted()
-            or (self._cleanup_state.phase is not _CleanupPhase.WAITING and monotonic() >= self._cleanup_state.deadline)
+            or (self._cleanup_state.phase is not CleanupPhase.WAITING and monotonic() >= self._cleanup_state.deadline)
         )
 
     def _defer_cleanup_window(self) -> None:
-        if self._cleanup_state.phase is not _CleanupPhase.WAITING:
-            self._cleanup_state = _cleanup_transition(self._cleanup_state, _CleanupEvent.DEFER, monotonic())
+        if self._cleanup_state.phase is not CleanupPhase.WAITING:
+            self._cleanup_state = cleanup_transition(self._cleanup_state, CleanupEvent.DEFER, monotonic())
 
     async def _owned_cleanup_effect[T](self, effect: Callable[..., T], should_defer: Callable[[], bool]) -> T:
-        task = asyncio.create_task(joined_to_thread(effect, should_defer=should_defer))
-        self._background_effect_tasks.add(task)
-        try:
-            return await join_owned(task)
-        finally:
-            self._background_effect_tasks.discard(task)
+        return await self._publication_supervisor.run_background_effect(effect, should_defer)
 
     async def _run_cleanup_window(self, should_defer: Callable[[], bool]) -> None:
         def deferred() -> bool:
             return self._cleanup_should_defer(should_defer)
 
-        while self._cleanup_state.phase not in {_CleanupPhase.WAITING, _CleanupPhase.PUBLICATION}:
+        while self._cleanup_state.phase not in {CleanupPhase.WAITING, CleanupPhase.PUBLICATION}:
             if deferred():
                 self._defer_cleanup_window()
                 return
             try:
                 effect_defer = (
                     (lambda: should_defer() or self._staging.publication_maintenance_interrupted())
-                    if self._cleanup_state.phase is _CleanupPhase.VACUUM
+                    if self._cleanup_state.phase is CleanupPhase.VACUUM
                     else deferred
                 )
                 completed = await self._run_cleanup_phase(effect_defer)
@@ -416,21 +275,21 @@ class QuarantineMaintenance:
             if deferred():
                 self._defer_cleanup_window()
                 return
-            self._cleanup_state = _cleanup_transition(self._cleanup_state, _CleanupEvent.ADVANCE, monotonic())
+            self._cleanup_state = cleanup_transition(self._cleanup_state, CleanupEvent.ADVANCE, monotonic())
 
     async def _run_cleanup_phase(self, should_defer: Callable[[], bool]) -> bool:
         phase = self._cleanup_state.phase
-        if phase is _CleanupPhase.ACK:
+        if phase is CleanupPhase.ACK:
             await self._owned_cleanup_effect(self._staging.retire_acknowledged_ready, should_defer)
-        elif phase is _CleanupPhase.RAW:
+        elif phase is CleanupPhase.RAW:
             while not should_defer():
                 progressed = await self._owned_cleanup_effect(self._staging.retire_covered_raw_page, should_defer)
                 if not progressed:
                     break
                 await asyncio.sleep(0)
-        elif phase is _CleanupPhase.EXPIRY:
+        elif phase is CleanupPhase.EXPIRY:
             return await self._sweep_terminal_quarantine(should_defer)
-        elif phase is _CleanupPhase.VACUUM:
+        elif phase is CleanupPhase.VACUUM:
             outcome = await self._owned_cleanup_effect(self._staging.compact_after_cleanup, should_defer)
             if self._staging.publication_retry_schedule() is not None:
                 self._arm_publication_timer()
@@ -498,11 +357,11 @@ class QuarantineMaintenance:
                 return
             if result is _SalvageResult.RETRY and not failed:
                 failed = True
-                backoff = self._config.retry.quarantine_publish_backoff_seconds
-                self._quarantine_retry_not_before = (
-                    monotonic() + backoff[min(self._quarantine_retry_number, len(backoff) - 1)]
+                self._quarantine_retry_not_before, self._quarantine_retry_number = next_quarantine_retry(
+                    self._config.retry.quarantine_publish_backoff_seconds,
+                    self._quarantine_retry_number,
+                    monotonic(),
                 )
-                self._quarantine_retry_number += 1
         if not failed:
             self._quarantine_retry_number = 0
             self._quarantine_retry_not_before = 0.0

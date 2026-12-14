@@ -49,6 +49,24 @@ supply-chain-pins:
 suppression-budget:
     uv run python scripts/check_suppression_budget.py
 
+# Extended clone report; accepts --include-tests or explicit semantic/API options.
+report-clones *args:
+    uv run --locked python -m scripts.clone_audit {{args}}
+
+# Write optional design and maintainability reports for production code.
+report-fitness:
+    mkdir -p reports
+    rm -f -- reports/fitness-pyscn.tmp.json reports/fitness-smellcheck.tmp.json
+    uv run --locked pyscn analyze --select complexity,deadcode,cbo,lcom,deps,communities --min-complexity 0 --min-severity info --min-cbo 0 --json --output - src > reports/fitness-pyscn.tmp.json
+    # Ruff already blocks bare or swallowed exceptions and mutable defaults.
+    uv run --locked --group fitness smellcheck src --ignore SC602,SC701 --min-severity info --no-cache --fail-on error --format json > reports/fitness-smellcheck.tmp.json
+    @printf 'Fitness reports: %s\n' reports/fitness-pyscn.tmp.json reports/fitness-smellcheck.tmp.json
+
+# Run an isolated, opt-in Hoglint experiment.
+[positional-arguments]
+experiment-hoglint *args="--help":
+    uvx --isolated --python 3.14 --from hoglint==0.3.4 hoglint "$@"
+
 # Scan production Python and scripts for source clones under the reviewed policy.
 clone-check:
     uv run --locked python -m scripts.check_clones
@@ -191,8 +209,8 @@ crap-check:
 
 # Validate the collector package image and Compose file without running a service.
 docker-check:
-    docker compose config --quiet
-    docker build --check .
+    timeout --signal=TERM --kill-after=5s 30s docker compose config --quiet
+    timeout --signal=TERM --kill-after=5s 120s docker build --check .
 
 # Build the collector package image.
 docker-build: docker-check

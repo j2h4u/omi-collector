@@ -7,10 +7,12 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable, Coroutine, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import cast
+from typing import Never, cast
 
 from ..application.storage_fault import FatalInternalAudioStorageError, TransientInternalAudioStorageError
 from ..domain.operational_status_machine import (
@@ -20,6 +22,7 @@ from ..domain.operational_status_machine import (
     PublicationOutcome,
     transition,
 )
+from .clock_state_store import ClockStateStore
 from .collector_state_db import StateDB, StateDBError, StateKind
 
 _MAX_SNAPSHOT_BYTES = 8_192
@@ -316,3 +319,122 @@ def _set_failure(
 ) -> None:
     if not future.done():
         future.set_result(error)
+
+
+def quality_status_callback(operational_status: OperationalStatusStore) -> Callable[[OperationalSignal], None]:
+    """Record a quality signal while leaving the other dimensions unchanged."""
+
+    def record(signal: OperationalSignal) -> None:
+        operational_status.update(OperationalDimension.PUBLICATION, OperationalSignal.UNCHANGED)
+        operational_status.update(OperationalDimension.CLOCK, OperationalSignal.UNCHANGED)
+        operational_status.update(OperationalDimension.QUALITY, signal)
+
+    return record
+
+
+def clock_reconciliation_is_conclusive(event: Mapping[str, object]) -> bool:
+    if event.get("boundary_ambiguous") is True:
+        return False
+    if "reconciliation" in event:
+        return False
+    count = event.get("reconciled_operations")
+    if count is None:
+        return "reconciled_operations" not in event
+    return isinstance(count, int) and not isinstance(count, bool) and count >= 0
+
+
+def clock_status_callback(
+    operational_status: OperationalStatusStore, state_db: StateDB | None = None
+) -> Callable[[Mapping[str, object]], None]:
+    """Fold a pendant clock-sync event into the clock dimension.
+
+    The dimension clears only after a conclusive reconciliation while ``state_db``
+    holds no pending clock intent; unreadable evidence cannot prove recovery.
+    """
+
+    def record(event: Mapping[str, object]) -> None:
+        if event.get("event") != "pendant_clock_sync":
+            return
+        operational_status.update(OperationalDimension.QUALITY, OperationalSignal.UNCHANGED)
+        operational_status.update(OperationalDimension.PUBLICATION, OperationalSignal.UNCHANGED)
+        operational_status.update(OperationalDimension.CLOCK, _clock_signal(event, state_db))
+
+    return record
+
+
+def _clock_signal(event: Mapping[str, object], state_db: StateDB | None) -> OperationalSignal:
+    outcome = event.get("outcome")
+    if outcome in {"evidence_persist_failed", "intent_persist_failed", "result_persist_failed"}:
+        return OperationalSignal.BLOCK
+    if outcome not in {"verified", "within_threshold"} or not clock_reconciliation_is_conclusive(event):
+        return OperationalSignal.UNCHANGED
+    if state_db is None:
+        return OperationalSignal.UNCHANGED
+    try:
+        pending = ClockStateStore(state_db).state().intent
+    except FatalInternalAudioStorageError:
+        raise
+    except Exception:  # noqa: BLE001 - unreadable evidence cannot prove recovery
+        return OperationalSignal.UNCHANGED
+    return OperationalSignal.CLEAR if pending is None else OperationalSignal.UNCHANGED
+
+
+async def supervise_operational_status(
+    operation: Coroutine[object, object, object], operational_status: OperationalStatusStore
+) -> object:
+    """Run ``operation`` until it finishes or status persistence fails, cancelling it on failure."""
+    capture_task = asyncio.create_task(operation)
+    failure_task = asyncio.create_task(operational_status.wait_failure())
+    try:
+        done, _ = await asyncio.wait((capture_task, failure_task), return_when=asyncio.FIRST_COMPLETED)
+        if failure_task in done:
+            failure = failure_task.result()
+            capture_task.cancel()
+            try:
+                await capture_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as cleanup_error:
+                raise _status_cleanup_error(failure, cleanup_error) from cleanup_error
+            _raise_status_failure(failure)
+        return await capture_task
+    except asyncio.CancelledError:
+        if not capture_task.done():
+            capture_task.cancel()
+        try:
+            await capture_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as cleanup_error:
+            raise _status_cleanup_error(
+                cleanup_error, cleanup_error, message="capture cleanup failed during cancellation"
+            ) from cleanup_error
+        raise
+    finally:
+        if not failure_task.done():
+            failure_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await failure_task
+
+
+def _raise_status_failure(failure: BaseException) -> Never:
+    if isinstance(failure, (FatalInternalAudioStorageError, TransientInternalAudioStorageError)):
+        raise failure
+    raise OperationalStatusError("operational status persistence failed") from failure
+
+
+def _status_cleanup_error(
+    failure: BaseException,
+    cleanup_error: BaseException,
+    *,
+    message: str = "operational status persistence failed",
+) -> Exception:
+    if isinstance(failure, FatalInternalAudioStorageError):
+        return failure
+    if isinstance(cleanup_error, FatalInternalAudioStorageError):
+        return cleanup_error
+    if isinstance(failure, TransientInternalAudioStorageError):
+        return failure
+    if isinstance(cleanup_error, TransientInternalAudioStorageError):
+        return cleanup_error
+    return OperationalStatusError(message)

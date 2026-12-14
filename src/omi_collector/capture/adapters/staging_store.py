@@ -2,50 +2,25 @@
 
 from __future__ import annotations
 
-import errno
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event
 from time import monotonic
 from typing import cast
 from uuid import uuid4
 
 from ..application.ports import StagingWriterTargetPort, StorageLeasePort
-from ..application.storage_fault import TransientInternalAudioStorageError
 from ..domain.clock_state import ClockState, ClockStateError
 from ..domain.quarantine_machine import QuarantineState
-from ..domain.ready_machine import (
-    CaptureBegin,
-    CaptureEnd,
-    Compacting,
-    CompactionDue,
-    CompactionFinished,
-    Finished,
-    InputChanged,
-    PublicationAction,
-    PublicationCommand,
-    PublicationEvent,
-    PublicationMode,
-    PublicationResult,
-    PublicationState,
-    Quiesced,
-    RetryWait,
-    Running,
-    Settled,
-    Shutdown,
-    TimerFired,
-    Wake,
-    publication_transition,
-    recovered_closure,
-)
+from ..domain.ready_machine import PublicationCommand, PublicationEvent, recovered_closure
 from ..domain.ring_protocol import RingInfo
-from . import framing_incidents, quarantine, ready_closures
-from .attempts import SqliteAttemptInspection, SqliteStagedAttempt, _durable_prefix
-from .collector_state_db import StateDB, StateDBError, StateKind, StateTransaction, raise_if_sqlite_storage_fault
+from . import framing_incidents, quarantine, ready_closures, staging_inventory
+from .attempts import SqliteAttemptInspection, SqliteStagedAttempt, durable_prefix
+from .collector_state_db import StateDB, StateDBError, StateKind, StateTransaction
 from .confirmed_loss import ConfirmedLossError, ConfirmedLossLedger
 from .debug_logging import configure_debug_logging, debug_event
 from .internal_audio_store import (
@@ -55,13 +30,13 @@ from .internal_audio_store import (
     InternalAudioStoreError,
     authenticate_capture_source,
     capture_space_requirement,
-    read_capture_source,
-    refresh_utc_projection,
 )
 from .ordered_physical_plan import publish_next_ordered_physical
 from .ordered_retirement import retire_one_ordered_physical_page
 from .physical_stage import resume_physical_stage
 from .public_drain import AcceptedDrainCustody, PublicDrainProjection
+from .publication_coordinator import PublicationCoordinator, PublicationHooks
+from .ready_admission import typed_source_admissions
 from .ready_bundles import (
     PublicAudioV2Options,
     ReadyBundleError,
@@ -70,7 +45,6 @@ from .ready_bundles import (
     ReadyOutcomeState,
     ReadySpaceError,
     SqlitePublicationSource,
-    _typed_source_admissions,
     acknowledged_public_audio_v2,
     acknowledged_public_audio_v2_needs_retirement,
     finalize_public_audio_v2,
@@ -80,15 +54,12 @@ from .ready_bundles import (
     retire_one_covered_typed_source,
     source_revision,
 )
-from .sqlite_compaction import compaction_failure_outcome, pending_compaction_generation, vacuum_pending
+from .sqlite_compaction import pending_compaction_generation, vacuum_pending
 from .staging_contract import (
     AttemptDescriptor,
     AttemptStateError,
-    DeviceAlreadyRunningError,
     DiskSpaceError,
-    FatalInternalAudioStorageError,
     PendingAttemptError,
-    StagingError,
     _validate_attempt_id,
     _validate_count,
     _validate_int,
@@ -101,8 +72,8 @@ from .staging_filesystem import (
     StagingPaths,
     _never_defer,
 )
+from .utc_projection import refresh_utc_projection
 
-_UNKNOWN_REVISION = object()
 _PUBLICATION_ERROR_PATH_LIMIT = 256
 
 
@@ -135,14 +106,6 @@ def _debug_publication_failure(
         errno=error.errno if isinstance(error, OSError) else None,
         path=diagnostic_path,
     )
-
-
-def _publication_io_reason(error: OSError | TransientInternalAudioStorageError) -> str:
-    if isinstance(error, TransientInternalAudioStorageError):
-        return "publication_sqlite_busy"
-    if error.errno in {errno.EACCES, errno.EPERM}:
-        return "publication_access_denied"
-    return "publication_io_error"
 
 
 def _db_one(cursor: sqlite3.Cursor) -> sqlite3.Row | tuple[object, ...] | None:
@@ -201,21 +164,45 @@ class StagingStore:
         self._config = io.config
         self._state_db = state_db
         self._public_drain = PublicDrainProjection(state_db, state_db.path.parent / "public" / "pendant-drain.json")
-        self._filesystem = StagingFilesystem(
-            spool,
-            capture_root,
-            state_db=state_db,
-            io=io,
-        )
+        self._filesystem = StagingFilesystem(spool, capture_root, state_db=state_db, io=io)
         self._publication_root: Path | None = None
-        self._publication_lock = Lock()
-        self._publication_state = PublicationState()
         self._ready_custody_cache: ReadyCustodyCache | None = None
-        self._compaction_interrupt = Event()
-        self._compaction_parked: tuple[int, int] | None = None
-        self._publication_space: tuple[object, tuple[tuple[Path, int], ...], int] | None = None
-        self._publication_input_epoch = 0
         self._retired_recovery_done = False
+        self._publication = PublicationCoordinator(
+            state_db,
+            PublicationHooks(
+                get_config=lambda: self._config,
+                has_root=lambda: self._publication_root is not None,
+                get_lock_path=lambda: self._filesystem.lock_path,
+                require_device_lock=lambda lease: self._filesystem.require_device_lock(lease),
+                device_lock=lambda operation: self.device_lock(operation=operation),
+                publish_unlocked=lambda: self._recover_and_publish_unlocked(),
+                revision=lambda: self._publication_revision(),
+                clock=lambda: monotonic(),
+                pending_compaction=lambda db: pending_compaction_generation(db),
+                run_vacuum=lambda db, generation, interrupt, should_defer: vacuum_pending(
+                    db, generation, interrupt, should_defer
+                ),
+                statvfs_fn=lambda path: os.statvfs(path),
+                debug_failure=_debug_publication_failure,
+                log_terminal_rejection=_log_terminal_publication_rejection,
+                dispatch_event=lambda event: self._publication_event(event),
+                available_compaction_space=lambda: self._available_compaction_space(),
+            ),
+        )
+
+    @property
+    def publication_coordinator(self) -> PublicationCoordinator:
+        """Expose the extracted publication coordinator."""
+        return self._publication
+
+    @property
+    def _publication_space(self) -> tuple[object, tuple[tuple[Path, int], ...], int] | None:
+        return self._publication.publication_space
+
+    @property
+    def _compaction_interrupt(self) -> Event:
+        return self._publication.compaction_interrupt
 
     @classmethod
     def from_paths(
@@ -227,20 +214,9 @@ class StagingStore:
         publication_root: Path | None = None,
     ) -> StagingStore:
         """Build a store from the external layout authority."""
-        store = cls.__new__(cls)
-        store._config = io.config
-        store._state_db = state_db
-        store._public_drain = PublicDrainProjection(state_db, state_db.path.parent / "public" / "pendant-drain.json")
+        store = cls(paths.root, paths.capture_root, state_db=state_db, io=io)
         store._filesystem = StagingFilesystem.from_paths(paths, state_db=state_db, io=io)
         store._publication_root = publication_root
-        store._publication_lock = Lock()
-        store._publication_state = PublicationState()
-        store._ready_custody_cache = None
-        store._compaction_interrupt = Event()
-        store._compaction_parked = None
-        store._publication_space = None
-        store._publication_input_epoch = 0
-        store._retired_recovery_done = False
         return store
 
     @property
@@ -250,323 +226,17 @@ class StagingStore:
 
     def publish_ready(self, held_lease: DeviceLock | None = None) -> ReadyOutcome:
         """Publish a complete normalized view when this store has an external boundary."""
-        if self._publication_root is None:
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="publication_unconfigured")
-        command = self._publication_event(Wake(None, monotonic()))
-        return self._execute_publication_command(command, held_lease)
+        return self._publication.publish_ready(held_lease)
 
     def _publication_event(self, event: PublicationEvent) -> PublicationCommand:
-        with self._publication_lock:
-            self._publication_state, command = publication_transition(self._publication_state, event)
-            return command
-
-    def _publication_outcome(self, command: PublicationCommand) -> ReadyOutcome:
-        with self._publication_lock:
-            state = self._publication_state
-        if command.action is PublicationAction.ARM and command.deadline is not None:
-            reason = (
-                state.work.outcome.reason
-                if isinstance(state.work, RetryWait) and isinstance(state.work.outcome, ReadyOutcome)
-                else "publication_io_error"
-            )
-            return ReadyOutcome(
-                ReadyOutcomeState.TRANSIENT, reason=reason, retry_after_seconds=max(0.0, command.deadline - monotonic())
-            )
-        if state.mode is PublicationMode.CAPTURE:
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="capture_active")
-        if state.mode is PublicationMode.CLOSED:
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="publication_closed")
-        if isinstance(state.work, Settled) and isinstance(state.work.outcome, ReadyOutcome):
-            if state.work.outcome.state is ReadyOutcomeState.PUBLISHED:
-                return ReadyOutcome(ReadyOutcomeState.WAITING, reason="settled_input")
-            return state.work.outcome
-        return ReadyOutcome(ReadyOutcomeState.WAITING, reason="publication_active")
-
-    def _check_publication_input(self) -> ReadyOutcome | PublicationCommand:
-        probe_error: OSError | TransientInternalAudioStorageError | None = None
-        try:
-            revision: object = self._publication_revision()
-        except (OSError, TransientInternalAudioStorageError) as error:
-            _debug_publication_failure(error, phase="input_revision")
-            revision = _UNKNOWN_REVISION
-            probe_error = error
-        command = self._publication_event(Wake(revision, monotonic()))
-        if probe_error is not None and command.action is PublicationAction.RUN:
-            return self._finish_publication(
-                command,
-                revision,
-                ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason=_publication_io_reason(probe_error)),
-            )
-        return command
-
-    def _execute_publication_command(
-        self,
-        command: PublicationCommand,
-        held_lease: DeviceLock | None,
-        should_defer: Callable[[], bool] = _never_defer,
-    ) -> ReadyOutcome:
-        latest_published: ReadyOutcome | None = None
-        result: ReadyOutcome | PublicationCommand = command
-        while isinstance(result, PublicationCommand):
-            command = result
-            if command.action is PublicationAction.CHECK_INPUT:
-                result = self._check_publication_input()
-            elif command.action is PublicationAction.RUN:
-                assert command.token is not None
-                outcome, revision = self._run_publication_effect(command.token, held_lease)
-                if outcome.state is ReadyOutcomeState.PUBLISHED:
-                    latest_published = outcome
-                result = self._finish_publication(command, revision, outcome, reprobe=revision is _UNKNOWN_REVISION)
-            elif command.action is PublicationAction.COMPACT:
-                result = self._run_compaction(command, held_lease, should_defer)
-            else:
-                result = self._publication_outcome(command)
-        if result.state in {ReadyOutcomeState.WAITING, ReadyOutcomeState.TRANSIENT} and latest_published is not None:
-            return latest_published
-        return result
-
-    def _run_compaction(
-        self,
-        command: PublicationCommand,
-        held_lease: DeviceLock | None,
-        should_defer: Callable[[], bool],
-    ) -> ReadyOutcome | PublicationCommand:
-        assert command.token is not None
-        with self._publication_lock:
-            work = self._publication_state.work
-            admitted = (
-                self._publication_state.mode is PublicationMode.AVAILABLE
-                and isinstance(work, Compacting)
-                and work.token == command.token
-            )
-        if not admitted or not isinstance(work, Compacting):
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="capture_active")
-        try:
-            if held_lease is None:
-                with self.device_lock(operation="ready_compaction"):
-                    result = vacuum_pending(
-                        self._state_db, work.debt_generation, self._compaction_interrupt, should_defer
-                    )
-            else:
-                self._filesystem.require_device_lock(held_lease)
-                result = vacuum_pending(self._state_db, work.debt_generation, self._compaction_interrupt, should_defer)
-        except FatalInternalAudioStorageError:
-            raise
-        except DeviceAlreadyRunningError as error:
-            _debug_publication_failure(error, phase="ready_compaction")
-            result = "deferred"
-        except (OSError, sqlite3.DatabaseError, StateDBError, TransientInternalAudioStorageError) as error:
-            _debug_publication_failure(error, phase="ready_compaction")
-            result = compaction_failure_outcome(error, self._compaction_interrupt)
-        if result == "parked":
-            self._compaction_parked = (work.debt_generation, self._available_compaction_space())
-        elif result == "done":
-            self._compaction_parked = None
-        outcome = ReadyOutcome(
-            ReadyOutcomeState.TRANSIENT if result == "deferred" else ReadyOutcomeState.WAITING,
-            reason=f"compaction_{result}",
-        )
-        next_command = self._publication_event(
-            CompactionFinished(
-                work.token,
-                work.debt_generation,
-                work.revision,
-                PublicationResult.SETTLED,
-                monotonic(),
-                self._config.retry.rapid_backoff,
-            )
-        )
-        if next_command.action is PublicationAction.ARM:
-            return outcome if work.publication_retry is not None else self._publication_outcome(next_command)
-        if next_command.action is PublicationAction.CHECK_INPUT:
-            return next_command
-        return outcome
-
-    def _run_publication_effect(self, token: int, held_lease: DeviceLock | None) -> tuple[ReadyOutcome, object]:
-        with self._publication_lock:
-            running = self._publication_state.work
-            input_epoch = self._publication_input_epoch
-            allowed = (
-                self._publication_state.mode is PublicationMode.AVAILABLE
-                and isinstance(running, Running)
-                and running.token == token
-            )
-        if not allowed or not isinstance(running, Running):
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="capture_active"), _UNKNOWN_REVISION
-        blocked = self._probe_publication_space(running)
-        if blocked is not None:
-            return blocked, running.revision
-        return self._execute_publication_effect(running, held_lease, input_epoch)
-
-    def _execute_publication_effect(
-        self, running: Running, held_lease: DeviceLock | None, input_epoch: int
-    ) -> tuple[ReadyOutcome, object]:
-        phase = "publication_effect"
-        outcome: ReadyOutcome | None = None
-        try:
-            if held_lease is None:
-                with self.device_lock(operation="ready_publication"):
-                    outcome = self._recover_and_publish_unlocked()
-                    phase = "post_effect_revision"
-                    revision = self._publication_revision()
-            else:
-                self._filesystem.require_device_lock(held_lease)
-                outcome = self._recover_and_publish_unlocked()
-                phase = "post_effect_revision"
-                revision = self._publication_revision()
-            return outcome, revision
-        except ReadySpaceError as error:
-            return self._publication_space_failed(running, input_epoch, error)
-        except FatalInternalAudioStorageError:
-            raise
-        except DeviceAlreadyRunningError as error:
-            _debug_publication_failure(error, phase="device_lock", path=self._filesystem.lock_path)
-            return ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason="publication_lock_busy"), running.revision
-        except (OSError, TransientInternalAudioStorageError) as error:
-            return self._publication_io_failure(error, phase, outcome, running.revision)
-        except Exception as error:
-            if not isinstance(error, ReadyBundleError):
-                logger = configure_debug_logging(self._state_db.path.parent)
-                logger.exception(
-                    "diagnostic",
-                    extra={
-                        "debug_event": "ready_publication_failure",
-                        "debug_fields": {"phase": phase},
-                    },
-                )
-            try:
-                revision = self._publication_revision()
-            except (OSError, TransientInternalAudioStorageError) as revision_error:
-                if isinstance(error, ReadyBundleError):
-                    _debug_publication_failure(error, phase="publication_effect")
-                _debug_publication_failure(revision_error, phase="post_effect_revision")
-                return (
-                    ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason=_publication_io_reason(revision_error)),
-                    _UNKNOWN_REVISION,
-                )
-            _log_terminal_publication_rejection(self._state_db.path.parent, phase, error)
-            reason = str(error) if isinstance(error, ReadyBundleError) else type(error).__name__
-            return ReadyOutcome(ReadyOutcomeState.BLOCKED, reason=reason), revision
-
-    def _publication_io_failure(
-        self,
-        error: OSError | TransientInternalAudioStorageError,
-        phase: str,
-        outcome: ReadyOutcome | None,
-        fallback: object,
-    ) -> tuple[ReadyOutcome, object]:
-        _debug_publication_failure(error, phase=phase)
-        if phase == "post_effect_revision" and outcome is not None and outcome.state is ReadyOutcomeState.PUBLISHED:
-            return outcome, _UNKNOWN_REVISION
-        revision = self._failure_revision(fallback)
-        return ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason=_publication_io_reason(error)), revision
-
-    def _publication_space_failed(
-        self, running: Running, input_epoch: int, error: ReadySpaceError
-    ) -> tuple[ReadyOutcome, object]:
-        revision = self._failure_revision(running.revision)
-        with self._publication_lock:
-            if self._publication_input_epoch == input_epoch and self._publication_state.work == running:
-                self._publication_space = (revision, error.requirements, input_epoch)
-        return ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason=str(error)), revision
-
-    def _failure_revision(self, fallback: object) -> object:
-        try:
-            return self._publication_revision()
-        except OSError, TransientInternalAudioStorageError:
-            return fallback
-
-    def _probe_publication_space(self, running: Running) -> ReadyOutcome | None:
-        with self._publication_lock:
-            requirement = self._publication_space
-            epoch = self._publication_input_epoch
-        if requirement is None:
-            return None
-        previous, requirements, input_epoch = requirement
-        outcome = None
-        if previous == running.revision and input_epoch == epoch:
-            try:
-                for path, required in requirements:
-                    stat = os.statvfs(path)
-                    if stat.f_bavail * stat.f_frsize < required:
-                        outcome = ReadyOutcome(
-                            ReadyOutcomeState.TRANSIENT,
-                            reason="insufficient filesystem space for typed ready publication",
-                        )
-                        break
-            except OSError as error:
-                outcome = ReadyOutcome(ReadyOutcomeState.TRANSIENT, reason=_publication_io_reason(error))
-        with self._publication_lock:
-            if self._publication_input_epoch != epoch or self._publication_state.work != running:
-                return None
-            if outcome is None:
-                self._publication_space = None
-            return outcome
-
-    def _finish_publication(
-        self,
-        command: PublicationCommand,
-        revision: object,
-        outcome: ReadyOutcome,
-        *,
-        reprobe: bool = False,
-    ) -> ReadyOutcome | PublicationCommand:
-        assert command.token is not None
-        result = {
-            ReadyOutcomeState.TRANSIENT: PublicationResult.TRANSIENT,
-        }.get(outcome.state, PublicationResult.SETTLED)
-        next_command = self._publication_event(
-            Finished(command.token, revision, outcome, result, monotonic(), self._config.retry.rapid_backoff, reprobe)
-        )
-        if next_command.action is PublicationAction.CHECK_INPUT:
-            return next_command
-        if next_command.action is PublicationAction.ARM:
-            return self._publication_outcome(next_command)
-        return outcome
-
-    def _compact_after_publication(
-        self,
-        revision: object,
-        held_lease: DeviceLock | None,
-        should_defer: Callable[[], bool],
-        *,
-        after_cleanup: bool = False,
-    ) -> ReadyOutcome | None:
-        try:
-            generation = pending_compaction_generation(self._state_db)
-        except FatalInternalAudioStorageError:
-            raise
-        except (OSError, ValueError, sqlite3.DatabaseError, StateDBError, TransientInternalAudioStorageError) as error:
-            _debug_publication_failure(error, phase="compaction_probe")
-            result = compaction_failure_outcome(error, self._compaction_interrupt)
-            if result == "interrupted":
-                return None
-            state = ReadyOutcomeState.WAITING if result == "parked" else ReadyOutcomeState.TRANSIENT
-            return ReadyOutcome(state, reason=f"compaction_{result}")
-        if generation is None or self._compaction_interrupt.is_set() or should_defer():
-            return None
-        if self._compaction_parked is not None and self._compaction_parked[0] == generation:
-            available = self._available_compaction_space()
-            required_release = 1 if after_cleanup else max(self._state_db.path.stat().st_size, 1)
-            if available < self._compaction_parked[1] + required_release:
-                return ReadyOutcome(ReadyOutcomeState.WAITING, reason="compaction_parked")
-        compact = self._publication_event(CompactionDue(revision, generation))
-        if compact.action is PublicationAction.COMPACT:
-            return self._execute_publication_command(compact, held_lease, should_defer)
-        return None
+        return self._publication.apply_event(event)
 
     def _available_compaction_space(self) -> int:
-        try:
-            stat = os.statvfs(self._state_db.path.parent)
-        except OSError:
-            return -1
-        return stat.f_bavail * stat.f_frsize
+        return self._publication.available_compaction_space()
 
     def compact_after_cleanup(self, *, should_defer: Callable[[], bool]) -> ReadyOutcome | None:
         """Attempt one due compaction after the scheduled cleanup phases."""
-        if self._publication_root is None or should_defer():
-            return None
-        return self._compact_after_publication(self._publication_revision(), None, should_defer, after_cleanup=True)
+        return self._publication.compact_after_cleanup(should_defer=should_defer)
 
     def _publication_revision(self) -> object:
         if self._publication_root is None:
@@ -579,64 +249,44 @@ class StagingStore:
 
     def publication_retry_schedule(self) -> tuple[int, float] | None:
         """Project the current reducer-owned deadline for the async timer handle."""
-        with self._publication_lock:
-            state = self._publication_state
-            if state.mode is PublicationMode.AVAILABLE and isinstance(state.work, RetryWait):
-                return state.generation, state.work.deadline
-        return None
+        return self._publication.retry_schedule()
 
     def publication_followup_due(self) -> bool:
         """Report a reducer-issued input check that has not been consumed."""
-        if self._publication_root is None:
-            return False
-        with self._publication_lock:
-            state = self._publication_state
-            return state.mode is PublicationMode.AVAILABLE and state.needs_check
+        return self._publication.followup_due()
 
     def publication_wake_admitted(self) -> bool:
-        with self._publication_lock:
-            return self._publication_root is not None and self._publication_state.mode is PublicationMode.AVAILABLE
+        return self._publication.wake_admitted()
 
     def publication_timer_fired(self, generation: int, deadline: float) -> bool:
-        command = self._publication_event(TimerFired(generation, deadline, monotonic()))
-        return command.action is PublicationAction.CHECK_INPUT
+        return self._publication.timer_fired(generation, deadline)
 
     def publication_capture_begin(self) -> None:
-        self._compaction_interrupt.set()
-        self._publication_event(CaptureBegin())
+        self._publication.capture_begin()
 
     def publication_capture_intent(self) -> None:
         """Interrupt compaction before readiness or a pending presence join."""
-        self._compaction_interrupt.set()
+        self._publication.capture_intent()
 
     def publication_maintenance_interrupted(self) -> bool:
         """Expose capture intent to cooperative maintenance effects."""
-        return self._compaction_interrupt.is_set()
+        return self._publication.maintenance_interrupted()
 
     def publication_quiesced(self) -> None:
-        self._publication_event(Quiesced())
+        self._publication.quiesced()
 
     def publication_capture_end(self) -> bool:
-        command = self._publication_event(CaptureEnd())
-        self._compaction_interrupt = Event()
-        return command.action is PublicationAction.CHECK_INPUT
+        return self._publication.capture_end()
 
     def publication_shutdown(self) -> None:
-        self._compaction_interrupt.set()
-        self._publication_event(Shutdown())
+        self._publication.shutdown()
 
     def publication_input_changed(self) -> bool:
-        with self._publication_lock:
-            self._publication_input_epoch += 1
-            self._publication_space = None
-            self._publication_state, command = publication_transition(self._publication_state, InputChanged())
-        return command.action is PublicationAction.CHECK_INPUT
+        return self._publication.input_changed()
 
     def recover_and_publish(self) -> ReadyOutcome:
         """Replay native durable clock evidence and publish without a BLE connection."""
-        if self._publication_root is None:
-            return ReadyOutcome(ReadyOutcomeState.WAITING, reason="publication_unconfigured")
-        return self.publish_ready()
+        return self._publication.recover_and_publish()
 
     def inspect_recovery(self) -> tuple[bool, bool]:
         """Report sealed SQL prefixes and orphan-draft evidence under the lease."""
@@ -645,11 +295,11 @@ class StagingStore:
             closed_frontier = closures[-1].next_sequence if closures else None
             recoverable_prefix = any(
                 prefix.record_count > 0 and (closed_frontier is None or prefix.next_sequence > closed_frontier)
-                for source in self._typed_attempt_sources(include_sealed=True)
+                for source in staging_inventory.typed_attempt_sources(self._state_db, include_sealed=True)
                 if source.lifecycle == "sealed_waiting"
-                for prefix in (_durable_prefix(source, self._state_db),)
+                for prefix in (durable_prefix(source, self._state_db),)
             )
-            frontier = self._cached_draft_frontier()
+            frontier = staging_inventory.cached_draft_frontier(self._state_db)
             unclosed_drafts = frontier is not None and (not closures or frontier > closures[-1].next_sequence)
             return recoverable_prefix, unclosed_drafts
 
@@ -669,11 +319,9 @@ class StagingStore:
 
     def begin_ready_visit(self) -> ready_closures.ReadyClosure | None:
         """Fence an older drain permit before a new physical visit can run."""
-        with self._publication_lock:
-            needs_fence = self._publication_state.mode is PublicationMode.AVAILABLE
-        if needs_fence:
+        if self._publication.is_available():
             self.publication_capture_begin()
-        active = self._filesystem._active_lease
+        active = self._filesystem.active_lease
         if active is not None:
             self._filesystem.require_device_lock(active)
             return ready_closures.begin_visit(self._state_db)
@@ -690,34 +338,11 @@ class StagingStore:
     ) -> ready_closures.ReadyClosure | None:
         """Create a restart closure for authenticated drafts without a pending attempt."""
         with self.device_lock(operation="close_orphaned_drafts") as lease:
-            frontier = self._cached_draft_frontier()
+            frontier = staging_inventory.cached_draft_frontier(self._state_db)
             drain_completion = (
                 (verified_drain, completed_at) if verified_drain is not None and completed_at is not None else None
             )
             return self._merge_recovered_closure_unlocked(lease, frontier, reason, drain_cursor, drain_completion)
-
-    def _cached_draft_frontier(self) -> int | None:
-        try:
-            with (
-                closing(self._state_db.open_connection(read_only=True)) as connection,
-                self._state_db.access(connection),
-            ):
-                rows = cast(
-                    list[tuple[object, object]],
-                    _db_all(
-                        connection.execute(
-                            "SELECT source.sequence_start, MAX(leg.verified_count) FROM capture_source source "
-                            "JOIN capture_read_leg leg ON leg.source_id=source.source_id "
-                            "WHERE source.source_type = 'draft' AND leg.verified_count > 0 "
-                            "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
-                            "WHERE h.source_id=source.source_id AND h.disposition='pending') GROUP BY source.source_id"
-                        )
-                    ),
-                )
-        except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-            raise_if_sqlite_storage_fault(error)
-            raise StagingError("typed draft frontier is unreadable") from error
-        return max((int.from_bytes(cast(bytes, row[0]), "big") + cast(int, row[1]) for row in rows), default=None)
 
     def close_pending_prefix(
         self,
@@ -733,13 +358,13 @@ class StagingStore:
             self._validate_recovery_cursor_unlocked(lease, reason, drain_cursor)
             sources = tuple(
                 source
-                for source in self._typed_attempt_sources(include_sealed=True)
+                for source in staging_inventory.typed_attempt_sources(self._state_db, include_sealed=True)
                 if include_unpublished or source.lifecycle == "sealed_waiting"
             )
             if not sources:
                 return None
-            orphan_frontier = self._cached_draft_frontier() if reason == "drained" else None
-            verified = [(source, _durable_prefix(source, self._state_db)) for source in sources]
+            orphan_frontier = staging_inventory.cached_draft_frontier(self._state_db) if reason == "drained" else None
+            verified = [(source, durable_prefix(source, self._state_db)) for source in sources]
             frontiers = [prefix.next_sequence for _, prefix in verified if prefix.record_count]
             if orphan_frontier is not None:
                 frontiers.append(orphan_frontier)
@@ -896,7 +521,7 @@ class StagingStore:
                 chunk_limit=self._config.writer.chunk_records,
             ) as audio_store:
                 reader = SqlitePublicationSource(audio_store, source_id)
-                admissions = _typed_source_admissions(audio_store, (reader,), closure_frontier)
+                admissions = typed_source_admissions(audio_store, (reader,), closure_frontier)
         except InternalAudioStoreError, ReadyBundleError, StateDBError:
             return None
         if len(admissions) != 1:
@@ -906,32 +531,6 @@ class StagingStore:
         if admitted.snapshot.source_id != source_id or admitted_frontier != durable_frontier:
             return None
         return source_id, admitted_frontier
-
-    def _typed_publication_source_ids(self) -> tuple[str, ...]:
-        """List SQL sources that the canonical publisher can admit or resume."""
-        try:
-            with (
-                closing(self._state_db.open_connection(read_only=True)) as connection,
-                self._state_db.access(connection),
-            ):
-                rows = cast(
-                    list[tuple[object]],
-                    _db_all(
-                        connection.execute(
-                            "SELECT source.source_id FROM capture_source source "
-                            "WHERE (source.lifecycle='blocked' OR (source.lifecycle='sealed_waiting' AND (EXISTS ("
-                            "SELECT 1 FROM capture_read_leg leg WHERE leg.source_id=source.source_id "
-                            "AND leg.verified_count=source.committed_count AND leg.done_next=source.sequence_limit) "
-                            "OR EXISTS (SELECT 1 FROM capture_historical_custody h "
-                            "WHERE h.source_id=source.source_id)))) "
-                            "ORDER BY source.sequence_start, source.source_id"
-                        )
-                    ),
-                )
-        except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-            raise_if_sqlite_storage_fault(error)
-            raise ReadyBundleError("typed publication source inventory is unreadable") from error
-        return tuple(str(row[0]) for row in rows)
 
     def _publication_clock_state(self) -> ClockState:
         try:
@@ -961,7 +560,7 @@ class StagingStore:
         frontier = None if publication_closure is None else publication_closure.next_sequence
         if frontier is not None and unresolved_frontier is not None:
             frontier = min(frontier, unresolved_frontier)
-        source_ids = self._typed_publication_source_ids()
+        source_ids = staging_inventory.typed_publication_source_ids(self._state_db)
         frontier = historical_admission_frontier(self._state_db, frontier, frozenset(source_ids))
         drained = publication_closure is not None and publication_closure.reason == "drained"
         try:
@@ -976,7 +575,7 @@ class StagingStore:
                     sources,
                     publication_root,
                     PublicAudioV2Options(
-                        self._filesystem._ready,
+                        self._filesystem.ready_root,
                         clock_state,
                         frontier,
                         drained,
@@ -1152,18 +751,20 @@ class StagingStore:
         if not isinstance(reason, str) or not reason.strip():
             raise AttemptStateError("quarantine reason must be a non-empty string")
         retained = tuple(
-            source.source_id for source in self._typed_attempt_sources() if self._quarantine_provisional_source(source)
+            source.source_id
+            for source in staging_inventory.typed_attempt_sources(self._state_db)
+            if self._quarantine_provisional_source(source)
         )
         return (*retained, *quarantine.quarantine_pending(self._filesystem, reason))
 
     def quarantine_attempt_source(self, attempt_id: str) -> str:
-        for source in self._typed_attempt_sources():
+        for source in staging_inventory.typed_attempt_sources(self._state_db):
             if source.source_id == attempt_id and self._quarantine_provisional_source(source):
                 return attempt_id
         return quarantine.quarantine_attempt_source(self._filesystem, attempt_id)
 
     def _quarantine_provisional_source(self, source: CaptureSource) -> bool:
-        if not _durable_prefix(source, self._state_db).has_unconfirmed:
+        if not durable_prefix(source, self._state_db).has_unconfirmed:
             return False
         with InternalAudioStore(self._state_db, chunk_limit=self._config.writer.chunk_records) as audio_store:
             audio_store.quarantine_unconfirmed(source.source_id)
@@ -1188,13 +789,13 @@ class StagingStore:
         )
 
     def quarantine_state(self, source: str) -> QuarantineState:
-        return quarantine._quarantine_state(self._filesystem, source)
+        return quarantine.quarantine_state(self._filesystem, source)
 
     def admit_quarantined_prefix(
         self, source: str, *, should_defer: Callable[[], bool] = _never_defer
     ) -> quarantine.QuarantinePrefixAdmission:
         """Admit a certified SQL prefix to the normal publication scheduler."""
-        active_lease = self._filesystem._active_lease
+        active_lease = self._filesystem.active_lease
         if active_lease is None:
             with self.device_lock(operation="admit_quarantined_prefix"):
                 admitted = quarantine.admit_quarantined_prefix(
@@ -1232,41 +833,6 @@ class StagingStore:
 
     def assert_no_pending(self) -> None:
         quarantine.assert_no_pending(self._filesystem)
-
-    def _typed_attempt_sources(self, *, include_sealed: bool = False) -> tuple[CaptureSource, ...]:
-        """Read typed attempt snapshots without creating a persistent writer."""
-        lifecycles = "('prepared','leg_prepared','receiving','interrupted'"
-        if include_sealed:
-            lifecycles += ",'sealed_waiting'"
-        lifecycles += ")"
-        try:
-            with (
-                closing(self._state_db.open_connection(read_only=True)) as connection,
-                self._state_db.access(connection),
-            ):
-                rows = cast(
-                    list[tuple[object]],
-                    _db_all(
-                        connection.execute(
-                            "SELECT source_id FROM capture_source "
-                            f"WHERE source_type = 'attempt' AND lifecycle IN {lifecycles} "
-                            "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
-                            "WHERE h.source_id=capture_source.source_id AND h.disposition='pending') ORDER BY source_id"
-                        )
-                    ),
-                )
-        except (OSError, sqlite3.DatabaseError, StateDBError) as error:
-            raise_if_sqlite_storage_fault(error)
-            raise AttemptStateError("typed attempt inventory is unreadable") from error
-        sources: list[CaptureSource] = []
-        try:
-            for row in rows:
-                source = read_capture_source(self._state_db, str(row[0]))
-                if source is not None:
-                    sources.append(source)
-        except InternalAudioStoreError as error:
-            raise AttemptStateError("typed attempt inventory is unreadable") from error
-        return tuple(sources)
 
     @staticmethod
     def _typed_descriptor(source: CaptureSource) -> AttemptDescriptor:
@@ -1334,7 +900,7 @@ class StagingStore:
         lease.require_active()
         if lease.filesystem is not self._filesystem:
             raise AttemptStateError("resume requires the active spool lock")
-        typed_candidates = self._typed_attempt_sources()
+        typed_candidates = staging_inventory.typed_attempt_sources(self._state_db)
         if len(typed_candidates) > 1:
             raise PendingAttemptError("multiple partial typed attempts block resume")
         if typed_candidates:
@@ -1369,7 +935,7 @@ class StagingStore:
         return None
 
     def pending_attempts(self) -> tuple[AttemptDescriptor, ...]:
-        typed = self._typed_attempt_sources()
+        typed = staging_inventory.typed_attempt_sources(self._state_db)
         if typed:
             return tuple(self._typed_descriptor(source) for source in typed)
         return quarantine.pending_attempts(self._filesystem)
@@ -1387,7 +953,7 @@ class StagingStore:
     @contextmanager
     def clock_mutation_lease(self) -> Iterator[DeviceLock]:
         """Protect clock files with the active writer lease or a newly acquired store lease."""
-        active = self._filesystem._active_lease
+        active = self._filesystem.active_lease
         if active is not None:
             self._filesystem.require_device_lock(active)
             yield active

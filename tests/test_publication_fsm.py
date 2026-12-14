@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_bundles, ready_storage, ready_v2_stage
 from omi_collector.capture.adapters import staging_store as staging_store_module
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, CaptureRecord, InternalAudioStore
 from omi_collector.capture.adapters.opportunistic_runtime import OpportunisticRuntime
@@ -66,7 +66,7 @@ def test_space_only_recovery_probes_without_rereading_payload(tmp_path: Path, mo
             raise ready_bundles.ReadySpaceError(path, required)
 
     monkeypatch.setattr(InternalAudioStore, "read_record_page", tracked)
-    monkeypatch.setattr(ready_bundles, "_require_typed_filesystem_space", reserve)
+    monkeypatch.setattr(ready_storage, "_require_typed_filesystem_space", reserve)
     monkeypatch.setattr(staging_store_module.os, "statvfs", lambda _path: SimpleNamespace(f_bavail=free[0], f_frsize=1))
     assert store.recover_and_publish().state is ReadyOutcomeState.TRANSIENT
     initial_reads = reads[0]
@@ -103,12 +103,12 @@ def test_partial_stage_failures_keep_backoff(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setattr(store, "_publication_event", bounded_event)
 
-    def fail(stage: ready_bundles._V2Stage, _page_limit: int) -> ready_bundles.ReadyBundleResult:
+    def fail(stage: ready_v2_stage.V2Stage, _page_limit: int) -> ready_bundles.ReadyBundleResult:
         stage.path.mkdir(exist_ok=True)
         (stage.path / "partial").write_text(str(now[0]))
         raise OSError("partial write")
 
-    monkeypatch.setattr(ready_bundles, "_materialize_v2_stage", fail)
+    monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage", fail)
     assert store.recover_and_publish().state is ReadyOutcomeState.TRANSIENT
     schedule = store.publication_retry_schedule()
     assert schedule is not None and schedule[1] == 101.0

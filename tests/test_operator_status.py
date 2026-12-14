@@ -19,9 +19,6 @@ from omi_collector.capture.adapters.confirmed_loss import (
     ConfirmedLossLedger,
     read_confirmed_losses,
 )
-from omi_collector.capture.adapters.debug_logging import (
-    write_runtime_status_event,
-)
 from omi_collector.capture.adapters.firmware_observations import FirmwareObservationStore
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_RECORD_SIZE,
@@ -30,6 +27,13 @@ from omi_collector.capture.adapters.internal_audio_store import (
     InternalAudioStore,
 )
 from omi_collector.capture.adapters.operational_status import OperationalIdentity, OperationalStatusStore
+from omi_collector.capture.adapters.operator_status_queries import (
+    FramingSourceRow,
+    StatusQueryError,
+    _decode_observation,
+    _decode_source,
+    read_audio_custody_counts,
+)
 from omi_collector.capture.adapters.quality_metrics import (
     QualityMetricsError,
     SQLiteQualityMetrics,
@@ -40,6 +44,9 @@ from omi_collector.capture.adapters.ready_bundles import (
     PublicAudioV2Options,
     SqlitePublicationSource,
     finalize_public_audio_v2,
+)
+from omi_collector.capture.adapters.runtime_status_projection import (
+    write_runtime_status_event,
 )
 from omi_collector.capture.application.quality_metrics import (
     AdvertisementMetric,
@@ -143,28 +150,28 @@ def _valid_framing_observation_row() -> tuple[object, ...]:
 def test_framing_source_decoder_rejects_invalid_persisted_metadata(index: int, value: object) -> None:
     values = list(_valid_framing_source_row())
     values[index] = value
-    with pytest.raises(OperatorStatusError, match="framing source metadata is invalid"):
-        status_module._decode_framing_source(_sqlite_row(tuple(values)))
+    with pytest.raises(StatusQueryError, match="framing source metadata is invalid"):
+        _decode_source(_sqlite_row(tuple(values)))
 
 
 @pytest.mark.parametrize("tail", ((1, None, None), (None, 1, None), (None, None, 1)))
 def test_framing_source_decoder_requires_a_complete_tail_reference(tail: tuple[int | None, ...]) -> None:
     values = list(_valid_framing_source_row())
     values[7:] = tail
-    with pytest.raises(OperatorStatusError, match="framing source metadata is invalid"):
-        status_module._decode_framing_source(_sqlite_row(tuple(values)))
+    with pytest.raises(StatusQueryError, match="framing source metadata is invalid"):
+        _decode_source(_sqlite_row(tuple(values)))
 
 
 def test_framing_source_decoder_projects_complete_tail_reference() -> None:
     values = list(_valid_framing_source_row())
     values[7:] = (1, 20, 17)
-    decoded = status_module._decode_framing_source(_sqlite_row(tuple(values)))
+    decoded = _decode_source(_sqlite_row(tuple(values)))
     assert (decoded.tail_generation, decoded.tail_offset, decoded.tail_size) == (1, 20, 17)
 
 
 def test_framing_source_decoder_rejects_wrong_row_width() -> None:
-    with pytest.raises(OperatorStatusError, match="framing source metadata is invalid"):
-        status_module._decode_framing_source(_sqlite_row(_valid_framing_source_row()[:-1]))
+    with pytest.raises(StatusQueryError, match="framing source metadata is invalid"):
+        _decode_source(_sqlite_row(_valid_framing_source_row()[:-1]))
 
 
 @pytest.mark.parametrize(
@@ -204,8 +211,8 @@ def test_framing_observation_decoder_rejects_invalid_persisted_metadata(
     values = list(_valid_framing_observation_row())
     for index, value in changes:
         values[index] = value
-    with pytest.raises(OperatorStatusError, match=message):
-        status_module._decode_framing_row(_sqlite_row(tuple(values)))
+    with pytest.raises(StatusQueryError, match=message):
+        _decode_observation(_sqlite_row(tuple(values)))
 
 
 def test_framing_observation_decoder_projects_partial_tail_and_chunk_ranges() -> None:
@@ -215,38 +222,14 @@ def test_framing_observation_decoder_projects_partial_tail_and_chunk_ranges() ->
     values[10] = 17
     values[11] = RECORD_SIZE
     values[12] = RECORD_SIZE
-    row = status_module._decode_framing_row(_sqlite_row(tuple(values)))
+    row = _decode_observation(_sqlite_row(tuple(values)))
     assert row.tail_range == (2 * RECORD_SIZE, 2 * RECORD_SIZE + 17)
     assert row.chunk_range == (RECORD_SIZE, 2 * RECORD_SIZE)
 
 
 def test_framing_observation_decoder_rejects_wrong_row_width() -> None:
-    with pytest.raises(OperatorStatusError, match="framing observation row is invalid"):
-        status_module._decode_framing_row(_sqlite_row(_valid_framing_observation_row()[:-1]))
-
-
-def test_legacy_debug_parser_accepts_records_and_rejects_malformed_payload(tmp_path: Path) -> None:
-    path = tmp_path / "debug.jsonl"
-    row = {"timestamp": "2026-01-01T00:00:00+00:00", "event": "ble_link_rssi_observed", "fields": {"rssi_dbm": -71}}
-    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
-    assert status_module._debug_rows(path) == [row]
-    assert status_module._decode_connection_rssi(row) == (datetime(2026, 1, 1, tzinfo=UTC), -71)
-
-    path.write_text("{malformed}\n", encoding="utf-8")
-    with pytest.raises(OperatorStatusError, match="malformed JSON"):
-        status_module._debug_rows(path)
-    path.write_text("[]\n", encoding="utf-8")
-    with pytest.raises(OperatorStatusError, match="not an object"):
-        status_module._debug_rows(path)
-
-
-def test_legacy_rssi_projection_rejects_malformed_observation() -> None:
-    baseline = {"timestamp": "2026-01-01T00:00:00+00:00", "event": "ble_link_rssi_observed"}
-    assert status_module._decode_connection_rssi({**baseline, "event": "other"}) is None
-    assert status_module._decode_connection_rssi({**baseline, "fields": {"rssi_dbm": None}}) is None
-    for fields in (None, {"rssi_dbm": True}, {"rssi_dbm": "-70"}):
-        with pytest.raises(OperatorStatusError, match="invalid"):
-            status_module._decode_connection_rssi({**baseline, "fields": fields})
+    with pytest.raises(StatusQueryError, match="framing observation row is invalid"):
+        _decode_observation(_sqlite_row(_valid_framing_observation_row()[:-1]))
 
 
 def _layout(tmp_path: Path) -> StorageLayout:
@@ -275,8 +258,7 @@ def test_status_dates_progress_written_during_report(monkeypatch: pytest.MonkeyP
     database = _state_db(layout)
     started = datetime.now(UTC).replace(microsecond=123000)
     progress = started + timedelta(seconds=1)
-    finished = started + timedelta(seconds=5)
-    readings = iter((started, finished))
+    readings = iter((started,))
 
     class ReportClock(datetime):
         @classmethod
@@ -292,9 +274,9 @@ def test_status_dates_progress_written_during_report(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(status_module, "collect_spool_window_metrics", spool_during_progress)
     result = collect_operator_status(layout, hours=24)
     runtime = cast(dict[str, object], result["runtime"])
-    assert datetime.fromisoformat(cast(str, result["generated_at"])) == finished
+    assert datetime.fromisoformat(cast(str, result["generated_at"])) == started
     assert datetime.fromisoformat(cast(str, runtime["updated_at"])) == progress
-    assert runtime["updated_age_seconds"] == 4
+    assert runtime["updated_age_seconds"] == 0
 
 
 def test_status_skips_writer_admission_but_rejects_unsafe_database(
@@ -469,8 +451,8 @@ def test_saved_unfinished_records_rejects_multiple_resumable_captures(tmp_path: 
     store = InternalAudioStore(database)
     store.create_source("a" * 32, "attempt", 10, 12)
     store.create_source("b" * 32, "attempt", 20, 22)
-    with pytest.raises(OperatorStatusError, match="multiple unfinished captures"):
-        status_module._audio_custody_counts(database)
+    with pytest.raises(StatusQueryError, match="multiple unfinished captures"):
+        read_audio_custody_counts(database)
     store.close()
 
 
@@ -683,7 +665,7 @@ def test_operator_status_reports_quarantine_source_without_observation(
 
 
 def test_operator_status_includes_verified_conflict_frontier_in_unverified_suffix() -> None:
-    source = status_module._FramingSourceRow(
+    source = FramingSourceRow(
         incident_id="incident",
         source_id="source",
         sequence_start=100,
@@ -954,7 +936,7 @@ def test_custody_hold_inventory_classifies_raw_sqlite_fault(
 
     monkeypatch.setattr(StateDB, "open_connection", fail_open)
     with pytest.raises(error_type) as raised:
-        status_module._audio_custody_counts(db)
+        read_audio_custody_counts(db)
     assert raised.value.sqlite_errorcode == sqlite_errorcode  # type: ignore[attr-defined]
     assert "private SQLite detail" not in str(raised.value)
 

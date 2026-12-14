@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_cohort
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, DrainCheckpoint, InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -155,9 +155,9 @@ def test_retirement_rechecks_framing_evidence_after_selection(
 ) -> None:
     database, store = audio_store
     _, source_id = _covered_source(store, tmp_path)
-    advance = ready_bundles._advance_typed_retirement
+    advance = ready_cohort.advance_typed_retirement
 
-    def insert_incident(audio: InternalAudioStore, step: ready_bundles._RetirementStep) -> bool:
+    def insert_incident(audio: InternalAudioStore, step: ready_cohort.RetirementStep) -> bool:
         with closing(database.open_connection()) as connection:
             connection.execute(
                 "INSERT INTO capture_framing_incident(incident_id,confirmed_frontier,status,confirmed_damage) "
@@ -167,7 +167,7 @@ def test_retirement_rechecks_framing_evidence_after_selection(
             connection.commit()
         return advance(audio, step)
 
-    monkeypatch.setattr(ready_bundles, "_advance_typed_retirement", insert_incident)
+    monkeypatch.setattr(ready_cohort, "advance_typed_retirement", insert_incident)
     assert not retire_one_covered_typed_source(store, 128)
     assert len(store.read_record_page(source_id, limit=8)) == 3
 

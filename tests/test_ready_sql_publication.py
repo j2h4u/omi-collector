@@ -9,7 +9,8 @@ from typing import cast
 
 import pytest
 
-import omi_collector.capture.adapters.ready_bundles as ready_bundles
+import omi_collector.capture.adapters.ready_ledger as ready_ledger
+import omi_collector.capture.adapters.ready_storage as ready_storage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import (
     AUDIO_RECORD_SIZE,
@@ -74,7 +75,7 @@ def test_operator_access_validation_rejects_directory_without_inherited_setgid(t
     bundle.chmod(0o750)
 
     with pytest.raises(ReadyBundleError, match="did not inherit operator access"):
-        ready_bundles._require_operator_ready_directory(bundle)
+        ready_storage.require_operator_ready_directory(bundle)
 
 
 def test_prepare_directory_inherits_setgid_from_parent(tmp_path: Path) -> None:
@@ -83,7 +84,7 @@ def test_prepare_directory_inherits_setgid_from_parent(tmp_path: Path) -> None:
     ready.chmod(0o2750)
     bundle = ready / "bundle"
 
-    ready_bundles._prepare_directory(bundle)
+    ready_storage.prepare_directory(bundle)
 
     assert bundle.stat().st_mode & 0o7777 == 0o2750
     assert bundle.stat().st_gid == ready.stat().st_gid
@@ -191,7 +192,7 @@ def test_sql_publication_read_helper_closes_materialized_cursor() -> None:
     connection = sqlite3.connect(":memory:")
     cursor = connection.execute("SELECT 1 UNION ALL SELECT 2")
 
-    assert ready_bundles._sql_all(cursor) == ((1,), (2,))
+    assert ready_ledger.sql_all(cursor) == ((1,), (2,))
     with pytest.raises(sqlite3.ProgrammingError):
         cursor.fetchall()
     connection.close()

@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import Literal, cast
 
 from ..domain.physical_overlap import unique_suffix_prefix_overlap
-from ..domain.physical_recovery import PhysicalSegment, PhysicalSpan, iter_physical_records
-from .ordered_payloads import OrderedPayload
+from ..domain.physical_recovery import RECORD_SIZE, PhysicalSegment, PhysicalSpan, iter_physical_records
+from .collector_state_db import StateDB
+from .historical_reconciliation import historical_decision
+from .internal_audio_store import InternalAudioStore
+from .ordered_custody_queries import ordered_ledger
+from .ordered_full_replay import try_record_ordered_full_replay
+from .ordered_payloads import OrderedPayload, next_ordered_physical_start, select_ordered_payload
 from .physical_audio import PreparedPhysicalAudio, prepare_physical_audio
-from .physical_source import authenticate_source, read_physical_span
-
-if TYPE_CHECKING:
-    from .internal_audio_store import InternalAudioStore
-    from .ready_bundles import ReadyBundleResult
+from .physical_proof import prepare_physical_proof
+from .physical_source import authenticate_source, read_physical_span, source_identity
+from .physical_stage import (
+    PhysicalStageInput,
+    PhysicalStageReservation,
+    publish_physical_stage,
+    reserve_ordered_physical_stage,
+)
+from .ready_admission import historical_proven_frontier
+from .ready_bundles import ReadyBundleResult
 
 
 def prepare_ordered_physical_plan(
@@ -36,7 +47,7 @@ def prepare_ordered_physical_plan(
         iter_physical_records(PhysicalSegment((previous,)), read),
         iter_physical_records(PhysicalSegment((current,)), read),
     )
-    offset = count * 444
+    offset = count * RECORD_SIZE
     if offset == payload.byte_count:
         raise ValueError("ordered physical source is wholly overlapping")
 
@@ -59,7 +70,7 @@ def prepare_ordered_physical_plan(
                 "sha256": digest(offset, payload.byte_count - offset),
             }
         ],
-        "record_count": (payload.byte_count - offset) // 444,
+        "record_count": (payload.byte_count - offset) // RECORD_SIZE,
         "seams": [],
         "ordering": {
             "predecessor_artifact": predecessor.artifact_id,
@@ -78,12 +89,9 @@ def prepare_ordered_physical_plan(
     return descriptor, prepared
 
 
-def _historical_frontier_blocks_payload(connection: sqlite3.Connection, payload: OrderedPayload) -> bool:
-    from . import ready_bundles as ready
-    from .historical_reconciliation import historical_decision
-    from .ordered_boundary import _ledger
-
-    predecessor = _ledger(connection).get(payload.predecessor.artifact_id)
+def historical_frontier_blocks_payload(connection: sqlite3.Connection, payload: OrderedPayload) -> bool:
+    """Return True when the historical frontier blocks normal READY before ``payload``."""
+    predecessor = ordered_ledger(connection).get(payload.predecessor.artifact_id)
     if predecessor is None or predecessor.get("lineage_kind") != "physical_byte_span":
         return False
     if historical_decision(connection, payload.source_id) != "legacy_custody":
@@ -96,8 +104,8 @@ def _historical_frontier_blocks_payload(connection: sqlite3.Connection, payload:
     )
     if source is None or tuple(source) != ("attempt", "sealed_waiting"):
         return False
-    source_end = payload.source_start + payload.byte_count // 444
-    if ready._historical_proven_frontier(connection, source_end, frozenset({payload.source_id})) >= source_end:
+    source_end = payload.source_start + payload.byte_count // RECORD_SIZE
+    if historical_proven_frontier(connection, source_end, frozenset({payload.source_id})) >= source_end:
         return False
     blocked = cast(
         tuple[int] | None,
@@ -120,14 +128,6 @@ def _historical_frontier_blocks_payload(connection: sqlite3.Connection, payload:
 
 def publish_next_ordered_physical(store: InternalAudioStore, root: Path) -> ReadyBundleResult | Literal[True] | None:
     """Publish the next authorized historical payload after normal READY ordering settles."""
-    from contextlib import closing
-
-    from .collector_state_db import StateDB
-    from .ordered_payloads import next_ordered_physical_start, select_ordered_payload
-    from .physical_proof import prepare_physical_proof
-    from .physical_source import source_identity
-    from .physical_stage import PhysicalStageInput, publish_physical_stage, reserve_physical_stage
-
     db = StateDB(store.state_db.path, read_only=True)
     with closing(db.open_connection(read_only=True)) as connection, db.access(connection):
         connection.execute("BEGIN")
@@ -137,7 +137,7 @@ def publish_next_ordered_physical(store: InternalAudioStore, root: Path) -> Read
         except ValueError:
             return None
         if payload is None or (
-            payload.source_start != boundary and not _historical_frontier_blocks_payload(connection, payload)
+            payload.source_start != boundary and not historical_frontier_blocks_payload(connection, payload)
         ):
             return None
         connection.rollback()
@@ -149,14 +149,21 @@ def publish_next_ordered_physical(store: InternalAudioStore, root: Path) -> Read
                 "ordered physical source is wholly overlapping",
             }:
                 raise
-            from .ordered_full_replay import try_record_ordered_full_replay
-
             if not try_record_ordered_full_replay(store, payload):
                 raise ValueError("full replay could not be authenticated") from error
             return True
         read = partial(read_physical_span, connection)
         identity = partial(source_identity, connection)
         with prepare_physical_proof(descriptor, read, identity, packet_count=prepared.audio.packet_count) as proof:
-            stage = reserve_physical_stage(store, root, descriptor, prepared, proof)
+            stage = reserve_ordered_physical_stage(
+                store,
+                root,
+                PhysicalStageReservation(
+                    descriptor,
+                    prepared,
+                    proof,
+                    frontier_blocks=historical_frontier_blocks_payload,
+                ),
+            )
             source = PhysicalStageInput(descriptor, prepared, proof.records_sha256, read, identity)
             return publish_physical_stage(store, stage, source)

@@ -6,6 +6,22 @@ exact = true
 forbid_circular_dependencies = true
 ignore_type_checking_imports = false
 
+[rules]
+require_ignore_directive_reasons = "error"
+unused_ignore_directives = "error"
+
+[[interfaces]]
+from = ["omi_collector.core"]
+expose = ["health_status", "package_version"]
+
+[[interfaces]]
+from = ["omi_collector.json_type_guards"]
+expose = ["is_dict", "is_list", "is_mapping", "is_sequence", "is_tuple"]
+
+[[interfaces]]
+from = ["omi_collector.storage_layout"]
+expose = ["DEFAULT_CONFIG_PATH", "OperatorConfig", "StorageLayout", "StorageLayoutError", "load_operator_config"]
+
 [[modules]]
 path = "omi_collector.capture.domain"
 depends_on = []
@@ -42,7 +58,6 @@ depends_on = [
     "omi_collector.capture.adapters",
     "omi_collector.capture.application",
     "omi_collector.capture.cli",
-    "omi_collector.capture.domain",
     "omi_collector.config",
     "omi_collector.core",
     "omi_collector.internal_audio_migration",
@@ -50,6 +65,7 @@ depends_on = [
     "omi_collector.spool_metrics",
     "omi_collector.state_migration",
     "omi_collector.storage_layout",
+    "omi_collector.systemd_supervisor",
 ]
 
 [[modules]]
@@ -78,7 +94,6 @@ depends_on = [
     "omi_collector.capture.adapters",
     "omi_collector.capture.application",
     "omi_collector.capture.domain",
-    "omi_collector.config",
     "omi_collector.json_type_guards",
     "omi_collector.spool_metrics",
     "omi_collector.state_migration",
@@ -105,3 +120,59 @@ path = "omi_collector.storage_layout"
 depends_on = [
     "omi_collector.config",
 ]
+
+[[modules]]
+path = "omi_collector.systemd_supervisor"
+depends_on = []
+
+[[interfaces]]
+from = ["omi_collector.systemd_supervisor"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.ready_ledger"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.ready_storage"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.ready_custody"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.ready_ack_retirement"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.ordered_custody_queries"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.hci_socket"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.hci_link_protocol"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.runtime_status_projection"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.bluez_att_mtu"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.adapters.collector_state_schema"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.application.session_policy"]
+expose = ["^[^_].*"]
+
+[[interfaces]]
+from = ["omi_collector.capture.application.session_reporting"]
+expose = ["^[^_].*"]

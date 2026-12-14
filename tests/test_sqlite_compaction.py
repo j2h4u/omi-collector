@@ -114,7 +114,7 @@ def _create_freelist(state_db: StateDB) -> None:
             connection.commit()
             state_db.end_write(connection)
         finally:
-            state_db._close_managed_write(connection)
+            state_db.close_managed_write(connection)
 
 
 def _seed_live_audio(state_db: StateDB) -> tuple[str, bytes, bytes]:

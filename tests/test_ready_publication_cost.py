@@ -14,7 +14,7 @@ from typing import BinaryIO, TextIO, cast
 
 import pytest
 
-from omi_collector.capture.adapters import collector_state_db, ready_bundles
+from omi_collector.capture.adapters import collector_state_db, ready_v2_stage
 from omi_collector.capture.adapters.attempts import SqliteStagedAttempt
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, InternalAudioStore
@@ -328,7 +328,7 @@ def test_expired_unresolved_residue_preserves_an_accepted_cohort(
     )
     attempt, raw = _verified_prefix_with_tail(store, 1)
     source_id = store.quarantine_attempt_source(attempt.attempt_id)
-    original_materialize = ready_bundles._materialize_v2_stage_with_failure_latch
+    original_materialize = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
     def interrupt_materialization(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("publication interrupted after cohort acceptance")
@@ -337,7 +337,7 @@ def test_expired_unresolved_residue_preserves_an_accepted_cohort(
         _add_quarantine_residue(store, source_id)
         store.admit_quarantined_prefix(source_id)
         store.append_ready_closure(101, "drained")
-        monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt_materialization)
+        monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt_materialization)
 
         interrupted = store.recover_and_publish()
 
@@ -362,7 +362,7 @@ def test_expired_unresolved_residue_preserves_an_accepted_cohort(
         assert residue == (1, 1, 1)
         assert _source_canonical_custody(store, source_id) == (1, 1, 1)
 
-        monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original_materialize)
+        monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original_materialize)
         restarted = StagingStore.from_paths(
             bootstrap.paths, state_db=bootstrap.state_db, publication_root=ready, config=config
         )

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from omi_collector.capture.adapters import physical_stage, ready_bundles
+from omi_collector.capture.adapters import physical_stage, ready_bundles, ready_ledger
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from test_physical_publication import _descriptor
 from test_physical_ready_custody import _physical_entry
@@ -27,7 +27,7 @@ def _published(db: StateDB) -> tuple[dict[str, object], dict[str, object], dict[
         "source_id": descriptor["source_id"],
         "anchor": descriptor["anchor"],
         "record_projection_sha256": descriptor["record_projection_sha256"],
-        "descriptor_sha256": sha256(ready_bundles._canonical(descriptor)).hexdigest(),
+        "descriptor_sha256": sha256(ready_ledger.canonical_json(descriptor)).hexdigest(),
     }
     db.put(StateKind.PHYSICAL_IMPORT, "stage", marker)
     db.put(StateKind.READY_PUBLICATION, "d" * 64, entry)

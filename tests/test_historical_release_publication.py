@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_admission, ready_bundles, ready_cohort, ready_ledger, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.confirmed_loss import ConfirmedLossLedger
 from omi_collector.capture.adapters.historical_reconciliation import _candidate, _loss_facts, _rows
@@ -67,9 +67,9 @@ def test_accepted_legacy_cohort_resumes_after_interruption(
     db = StateDB(tmp_path / "state.sqlite3")
     ready = _ready_root(tmp_path)
     with InternalAudioStore(db) as store:
-        facts = ready_bundles._BundleFacts(0, 1, 1, "a" * 64, ())
-        legacy_id = ready_bundles._bundle_id(facts)
-        legacy = ready_bundles._ledger_entry("b" * 64, "retired", facts)
+        facts = ready_ledger.BundleFacts(0, 1, 1, "a" * 64, ())
+        legacy_id = ready_ledger.bundle_id(facts)
+        legacy = ready_ledger.ledger_entry("b" * 64, "retired", facts)
         db.put(StateKind.READY_PUBLICATION, legacy_id, legacy)
         earlier = _source(store, "e" * 32, 9, (_record(9),))
         assert finalize_public_audio_v2(store, (earlier,), ready, _options(ClockState(), 10)).published
@@ -79,19 +79,22 @@ def test_accepted_legacy_cohort_resumes_after_interruption(
             connection.execute("DELETE FROM capture_read_leg WHERE source_id=?", (source.source_id,))
             connection.commit()
         _classify(db)
-        original = (
-            ready_bundles._resume_v2_cohort
-            if interrupted_method == "_resume_v2_cohort"
-            else ready_bundles._materialize_v2_stage_with_failure_latch
-        )
 
         def interrupt(*_args: object, **_kwargs: object) -> object:
             raise ReadyBundleError("injected restart")
 
-        monkeypatch.setattr(ready_bundles, interrupted_method, interrupt)
-        with pytest.raises(ReadyBundleError, match="injected restart"):
-            finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
-        monkeypatch.setattr(ready_bundles, interrupted_method, original)
+        if interrupted_method == "_resume_v2_cohort":
+            original_resume = ready_cohort.resume_v2_cohort
+            monkeypatch.setattr(ready_cohort, "resume_v2_cohort", interrupt)
+            with pytest.raises(ReadyBundleError, match="injected restart"):
+                finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
+            monkeypatch.setattr(ready_cohort, "resume_v2_cohort", original_resume)
+        else:
+            original_latch = ready_v2_stage.materialize_v2_stage_with_failure_latch
+            monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
+            with pytest.raises(ReadyBundleError, match="injected restart"):
+                finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 11))
+            monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original_latch)
         outcome = finalize_public_audio_v2(store, (), ready, _options(ClockState(), 11))
         assert outcome.state is ReadyOutcomeState.PUBLISHED
         assert len(outcome.published) == 1 and outcome.published[0].next_sequence == 11
@@ -101,9 +104,9 @@ def test_accepted_legacy_cohort_resumes_after_interruption(
 
 def test_coverage_chain_stops_at_first_unproved_position() -> None:
     intervals = [(110, 115), (100, 103), (103, 106), (106, 110), (116, 120)]
-    assert ready_bundles._continuous_coverage_end(103, 120, intervals) == 115
-    assert ready_bundles._continuous_coverage_end(103, 110, intervals) == 110
-    assert ready_bundles._continuous_coverage_end(103, 120, [*intervals, (115, 116)]) == 120
+    assert ready_admission.continuous_coverage_end(103, 120, intervals) == 115
+    assert ready_admission.continuous_coverage_end(103, 110, intervals) == 110
+    assert ready_admission.continuous_coverage_end(103, 120, [*intervals, (115, 116)]) == 120
 
 
 def test_legacy_prefix_stops_at_unproved_suffix_after_covered_loss(tmp_path: Path) -> None:

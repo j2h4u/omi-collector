@@ -102,15 +102,15 @@ async def _wait_for_events(observer: FakeObserver, count: int) -> None:
             await asyncio.sleep(0)
 
 
-def _policy() -> PresencePolicy:
-    return PresencePolicy(scan_recheck_seconds=300.0)
+def _policy(*, scan_pause_seconds: int = 35) -> PresencePolicy:
+    return PresencePolicy(scan_recheck_seconds=300.0, scan_pause_seconds=scan_pause_seconds)
 
 
 def test_ambient_radio_activity_keeps_one_searching_scan_without_stop() -> None:
     async def scenario() -> None:
         clock = ManualClock()
         observer = FakeObserver(clock)
-        scheduler = PresenceScheduler(observer, policy=_policy(), clock=clock, sleep=clock.sleep)
+        scheduler = PresenceScheduler(observer, policy=_policy(scan_pause_seconds=0), clock=clock, sleep=clock.sleep)
         waiter = asyncio.create_task(scheduler.wait_for_attempt())
         try:
             await _wait_for_events(observer, 1)
@@ -192,6 +192,134 @@ def test_target_with_fresh_radio_pairs_requires_30_second_stability() -> None:
         finally:
             if not waiter.done():
                 waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())
+
+
+def test_default_duty_cycle_stops_after_window_and_restarts_after_pause() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        scheduler = PresenceScheduler(observer, policy=_policy(), clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await _wait_for_events(observer, 1)
+            await _settle()
+            for _ in range(24):
+                observer.emit(ScanRadioActivity(clock()))
+                clock.advance(1.0)
+                await _settle()
+            assert observer.events == ["start"]
+
+            clock.advance(1.0)
+            await _wait_for_events(observer, 2)
+            await _settle()
+            assert observer.events == ["start", "stop"]
+
+            clock.advance(34.0)
+            await _settle()
+            assert observer.events == ["start", "stop"]
+
+            clock.advance(1.0)
+            await _wait_for_events(observer, 3)
+            assert observer.events == ["start", "stop", "start"]
+            assert not waiter.done()
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())
+
+
+def test_duty_cycle_extends_window_for_live_arrival_until_stability() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        scheduler = PresenceScheduler(observer, policy=_policy(), clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        candidate = object()
+        try:
+            await _wait_for_events(observer, 1)
+            await _settle()
+            callback = observer.callbacks[0]
+            for observed_at in (20.0, 26.0, 34.0, 42.0, 50.0):
+                clock.advance(observed_at - clock())
+                callback(ScanRadioActivity(clock()))
+                callback(PresenceAdvertisement(candidate, None))
+                await _settle()
+                if observed_at < 50.0:
+                    assert observer.events == ["start"]
+                    assert not waiter.done()
+
+            wake = await asyncio.wait_for(waiter, timeout=1.0)
+            assert isinstance(wake, PresenceWake)
+            assert wake.candidate is candidate
+            assert observer.events == ["start", "stop"]
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())
+
+
+def test_duty_cycle_closes_window_after_transient_pendant_arrival_expires() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        scheduler = PresenceScheduler(observer, policy=_policy(), clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        candidate = object()
+        try:
+            await _wait_for_events(observer, 1)
+            await _settle()
+            clock.advance(20.0)
+            observer.emit(ScanRadioActivity(clock()))
+            observer.emit(PresenceAdvertisement(candidate, None))
+            await _settle()
+
+            clock.advance(5.0)
+            await _settle()
+            assert observer.events == ["start"]
+
+            clock.advance(5.0)
+            await _wait_for_events(observer, 2)
+            assert observer.events == ["start", "stop"]
+            assert not waiter.done()
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())
+
+
+def test_duty_cycle_preserves_scan_silence_detection() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        sink = IncidentSink()
+        monitor = ScanHealthMonitor(sink, SilentDiagnostics(), 15.0, clock=clock)
+        scheduler = PresenceScheduler(observer, policy=_policy(), scan_health=monitor, clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await _wait_for_events(observer, 1)
+            await _settle()
+            clock.advance(15.0)
+            async with asyncio.timeout(1.0):
+                while not sink.opened:
+                    await asyncio.sleep(0)
+            assert sink.opened[0].reason == "scan_silence"
+            assert observer.events == ["start"]
+
+            clock.advance(10.0)
+            await _wait_for_events(observer, 2)
+            assert observer.events == ["start", "stop"]
+        finally:
+            waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
             await scheduler.close()
 

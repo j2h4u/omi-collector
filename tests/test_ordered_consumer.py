@@ -9,7 +9,14 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ordered_boundary, ordered_payloads, ready_bundles
+from omi_collector.capture.adapters import (
+    historical_reconciliation,
+    ordered_boundary,
+    ordered_custody_queries,
+    ordered_payloads,
+    ready_bundles,
+    ready_ledger,
+)
 from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.domain.clock_state import ClockState
@@ -20,19 +27,19 @@ def test_ordered_ledger_validates_v1_and_v2_before_selecting_v2(tmp_path: Path) 
     from omi_collector.capture.adapters.collector_state_db import StateKind
 
     db = StateDB(tmp_path / "state.sqlite3")
-    facts = ready_bundles._BundleFacts(0, 1, 1, "a" * 64, ())
-    legacy_id = ready_bundles._bundle_id(facts)
-    legacy = ready_bundles._ledger_entry("b" * 64, "retired", facts)
+    facts = ready_ledger.BundleFacts(0, 1, 1, "a" * 64, ())
+    legacy_id = ready_ledger.bundle_id(facts)
+    legacy = ready_ledger.ledger_entry("b" * 64, "retired", facts)
     db.put(StateKind.READY_PUBLICATION, legacy_id, legacy)
     with closing(db.open_connection(read_only=True)) as connection:
-        assert ordered_boundary._ledger(connection) == {}
+        assert ordered_custody_queries.ordered_ledger(connection) == {}
         assert ordered_boundary.ordered_physical_boundary(connection, "c" * 32, 0) is None
     db.put(StateKind.READY_PUBLICATION, "d" * 64, {"format": "omi-audio-v2", "records_sha256": "e" * 64})
     with (
         closing(db.open_connection(read_only=True)) as connection,
         pytest.raises(ValueError, match="ledger is invalid"),
     ):
-        ordered_boundary._ledger(connection)
+        ordered_custody_queries.ordered_ledger(connection)
 
 
 def test_drained_flush_stops_before_pending_physical_and_preserves_other_batching(
@@ -117,8 +124,8 @@ def test_ordered_boundary_fails_closed_for_broken_chain_and_intervening_source(
     connection.execute(
         "INSERT INTO capture_source VALUES (?,?,?,?)", (repeat_id, (120).to_bytes(8, "big"), 1, "sealed_waiting")
     )
-    monkeypatch.setattr(ready_bundles, "_valid_ledger_entry", lambda *_: True)
-    monkeypatch.setattr(ready_bundles, "source_lineage", lambda *_: ((90, 100, digest),))
+    monkeypatch.setattr(ordered_custody_queries, "valid_ledger_entry", lambda *_: True)
+    monkeypatch.setattr(ordered_boundary, "source_lineage", lambda *_: ((90, 100, digest),))
     monkeypatch.setattr(
         ordered_boundary,
         "ordered_physical_predecessor",
@@ -149,7 +156,7 @@ def test_real_physical_ack_then_numbered_audio_has_no_invented_loss(
     from test_ordered_payloads import _retain
     from test_public_audio_v2_integration import _checkpoint
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     root = _ready_root(tmp_path)
     with InternalAudioStore(db) as store:
@@ -226,7 +233,7 @@ def test_full_replay_after_physical_ack_allows_numbered_audio_after_restart(
     from test_ordered_payloads import _retain
     from test_public_audio_v2_integration import _checkpoint
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     root = _ready_root(tmp_path)
     with InternalAudioStore(db) as store:

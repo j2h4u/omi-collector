@@ -19,14 +19,21 @@ from typing import Protocol, cast
 import pytest
 
 import omi_collector.capture.adapters.ble_link_observability as ble_link_observability
+import omi_collector.capture.adapters.hci_link_protocol as hci_link_protocol
+import omi_collector.capture.adapters.hci_socket as hci_socket
 from omi_collector.capture.adapters.ble_link_observability import (
     BleLinkObserver,
-    _native_hci_bind,
     close_observer,
-    hci_filter_bytes,
-    parse_hci_packet,
 )
 from omi_collector.capture.adapters.debug_logging import close_debug_logging, configure_debug_logging
+from omi_collector.capture.adapters.hci_link_protocol import (
+    MalformedHciPacket,
+    parse_hci_packet,
+)
+from omi_collector.capture.adapters.hci_socket import (
+    hci_filter_bytes,
+    native_hci_bind,
+)
 from omi_collector.config import DEFAULT_CONFIG, DebugLogConfig
 
 
@@ -188,18 +195,19 @@ def test_observer_ignores_telemetry_if_disconnect_wins_dispatch_race(
 @pytest.mark.parametrize(
     ("record_type", "field_count", "field_name"),
     [
-        (ble_link_observability.PhyTransition, 2, "tx_phy"),
-        (ble_link_observability.PhyOutcome, 3, "status_hex"),
-        (ble_link_observability.DataLengthTransition, 4, "max_tx_octets"),
-        (ble_link_observability.ConnectionParameters, 3, "interval_ms"),
-        (ble_link_observability.ConnectionParameterRequest, 4, "min_interval_ms"),
-        (ble_link_observability.ConnectionParameterUpdate, 3, "status_hex"),
-        (ble_link_observability.BleLinkSessionRecord, 24, "address"),
-        (ble_link_observability._PhyEvent, 4, "handle"),
-        (ble_link_observability._DataLengthChangeEvent, 5, "handle"),
-        (ble_link_observability._ConnectionParameterRequestEvent, 5, "handle"),
-        (ble_link_observability._CommandCompleteEvent, 5, "opcode"),
-        (ble_link_observability._DisconnectEvent, 2, "handle"),
+        (hci_link_protocol.PhyTransition, 2, "tx_phy"),
+        (hci_link_protocol.PhyOutcome, 3, "status_hex"),
+        (hci_link_protocol.DataLengthTransition, 4, "max_tx_octets"),
+        (hci_link_protocol.ConnectionParameters, 3, "interval_ms"),
+        (hci_link_protocol.ConnectionParameterRequest, 4, "min_interval_ms"),
+        (hci_link_protocol.ConnectionParameterUpdate, 3, "status_hex"),
+        (hci_link_protocol.BleLinkSessionRecord, 24, "address"),
+        (hci_link_protocol.PhyEvent, 4, "handle"),
+        (hci_link_protocol.DataLengthChangeEvent, 5, "handle"),
+        (hci_link_protocol.ConnectionParameterRequestEvent, 5, "handle"),
+        (hci_link_protocol.CommandCompleteEvent, 5, "opcode"),
+        (hci_link_protocol.DisconnectEvent, 2, "handle"),
+        (hci_link_protocol.MalformedHciPacket, 2, "detail"),
     ],
 )
 def test_observer_telemetry_records_are_immutable(record_type: type[object], field_count: int, field_name: str) -> None:
@@ -257,11 +265,15 @@ def test_parser_stores_connection_role_and_peer_address_type() -> None:
 
 @pytest.mark.parametrize("size", range(10))
 def test_parser_rejects_every_short_data_length_change_body(size: int) -> None:
-    assert parse_hci_packet(_packet(0x3E, b"\x07" + bytes(size))) is None
+    assert parse_hci_packet(_packet(0x3E, b"\x07" + bytes(size))) == MalformedHciPacket(
+        4 + size, "malformed_data_length_change"
+    )
 
 
 def test_parser_rejects_extra_data_length_change_body_bytes() -> None:
-    assert parse_hci_packet(_packet(0x3E, b"\x07" + bytes(11))) is None
+    assert parse_hci_packet(_packet(0x3E, b"\x07" + bytes(11))) == MalformedHciPacket(
+        15, "malformed_data_length_change"
+    )
 
 
 def test_parser_stores_data_length_change_layout_exactly() -> None:
@@ -399,7 +411,7 @@ def test_observer_disconnect_classifies_only_hci_reason_evidence(reason: int, ex
 
 @pytest.mark.parametrize("packet", [_packet(0x3E, b"\x03" + b"\x00" * 8), _packet(0x3E, b"\x06" + b"\x00" * 9)])
 def test_parser_ignores_truncated_connection_parameter_events(packet: bytes) -> None:
-    assert parse_hci_packet(packet) is None
+    assert isinstance(parse_hci_packet(packet), MalformedHciPacket)
 
 
 @pytest.mark.parametrize(
@@ -413,7 +425,7 @@ def test_parser_ignores_truncated_connection_parameter_events(packet: bytes) -> 
     ],
 )
 def test_parser_ignores_truncated_phy_connection_disconnect_and_read_results(packet: bytes) -> None:
-    assert parse_hci_packet(packet) is None
+    assert isinstance(parse_hci_packet(packet), MalformedHciPacket)
 
 
 def test_parser_does_not_finish_session_from_truncated_disconnect_frame() -> None:
@@ -430,9 +442,11 @@ def test_parser_does_not_finish_session_from_truncated_disconnect_frame() -> Non
 @pytest.mark.parametrize("packet", [b"\x04\x05", b"\x04\x05\x00"])
 def test_parser_records_short_hci_frames_in_debug_log(packet: bytes, caplog: pytest.LogCaptureFixture) -> None:
     debug_logger = logging.getLogger("tests.ble_link.malformed_packet")
+    observer = BleLinkObserver("01:02:03:04:05:06", debug_logger=debug_logger)
 
+    assert isinstance(parse_hci_packet(packet), MalformedHciPacket)
     with caplog.at_level(logging.DEBUG, logger=debug_logger.name):
-        assert parse_hci_packet(packet, logger=debug_logger) is None
+        observer.handle_packet(packet)
 
     assert any(
         record.name == debug_logger.name and getattr(record, "debug_event", None) == "ble_link_malformed_packet"
@@ -444,14 +458,17 @@ def test_parser_silences_empty_unrelated_event_and_reports_truncated_header(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     debug_logger = logging.getLogger("tests.ble_link.unrelated_empty_event")
+    observer = BleLinkObserver("01:02:03:04:05:06", debug_logger=debug_logger)
 
+    assert parse_hci_packet(b"\x04\xff\x00") is None
     with caplog.at_level(logging.DEBUG, logger=debug_logger.name):
-        assert parse_hci_packet(b"\x04\xff\x00", logger=debug_logger) is None
+        observer.handle_packet(b"\x04\xff\x00")
 
     assert not [record for record in caplog.records if record.name == debug_logger.name]
 
+    assert parse_hci_packet(b"\x04\xff") == MalformedHciPacket(2, "truncated_hci_event")
     with caplog.at_level(logging.DEBUG, logger=debug_logger.name):
-        assert parse_hci_packet(b"\x04\xff", logger=debug_logger) is None
+        observer.handle_packet(b"\x04\xff")
 
     malformed = [
         record
@@ -465,7 +482,7 @@ def test_parser_silences_empty_unrelated_event_and_reports_truncated_header(
 def test_parser_ignores_acl_malformed_and_mismatched_packets() -> None:
     assert parse_hci_packet(b"\x02\x00\x00") is None
     assert parse_hci_packet(b"\x02\x05\x04\x00\x42\x00\x13") is None
-    assert parse_hci_packet(b"\x04\x3e\x10\x01") is None
+    assert parse_hci_packet(b"\x04\x3e\x10\x01") == MalformedHciPacket(4, "truncated_hci_event")
     assert parse_hci_packet(_connect(address=b"\x10\x10\x10\x10\x10\x10")) is not None
 
 
@@ -641,9 +658,9 @@ def test_native_hci_bind_passes_exact_sockaddr_hci_layout(monkeypatch: pytest.Mo
     class FakeLibc:
         bind = FakeBind()
 
-    monkeypatch.setattr(ble_link_observability.ctypes, "CDLL", lambda *_args, **_kwargs: FakeLibc())
-    _native_hci_bind(37, 31, 3, 7)
-    _native_hci_bind(37, 31, 0, 0)
+    monkeypatch.setattr(hci_socket.ctypes, "CDLL", lambda *_args, **_kwargs: FakeLibc())
+    native_hci_bind(37, 31, 3, 7)
+    native_hci_bind(37, 31, 0, 0)
 
     assert calls == [
         (37, b"\x1f\x00\x03\x00\x07\x00", 6),
@@ -652,11 +669,11 @@ def test_native_hci_bind_passes_exact_sockaddr_hci_layout(monkeypatch: pytest.Mo
 
 
 def test_native_hci_bind_rejects_unsupported_platform_before_loading_libc(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ble_link_observability.os, "name", "nt")
-    monkeypatch.setattr(ble_link_observability.ctypes, "CDLL", lambda *_args, **_kwargs: pytest.fail("libc loaded"))
+    monkeypatch.setattr(hci_socket.os, "name", "nt")
+    monkeypatch.setattr(hci_socket.ctypes, "CDLL", lambda *_args, **_kwargs: pytest.fail("libc loaded"))
 
     with pytest.raises(OSError, match="native HCI bind requires Linux"):
-        _native_hci_bind(37, 31, 3, 7)
+        native_hci_bind(37, 31, 3, 7)
 
 
 def test_native_hci_bind_preserves_errno(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,9 +688,9 @@ def test_native_hci_bind_preserves_errno(monkeypatch: pytest.MonkeyPatch) -> Non
     class FakeLibc:
         bind = FakeBind()
 
-    monkeypatch.setattr(ble_link_observability.ctypes, "CDLL", lambda *_args, **_kwargs: FakeLibc())
+    monkeypatch.setattr(hci_socket.ctypes, "CDLL", lambda *_args, **_kwargs: FakeLibc())
     with pytest.raises(OSError) as raised:
-        _native_hci_bind(37, 31, 3, 7)
+        native_hci_bind(37, 31, 3, 7)
 
     assert raised.value.errno == errno.EACCES
 
@@ -684,7 +701,7 @@ def test_native_hci_bind_preserves_real_libc_errno() -> None:
     try:
         ctypes.set_errno(0)
         with pytest.raises(OSError) as raised:
-            _native_hci_bind(-1, 31, 0, 0)
+            native_hci_bind(-1, 31, 0, 0)
     finally:
         ctypes.set_errno(previous_errno)
 
@@ -698,12 +715,10 @@ def test_native_hci_bind_preserves_real_libc_errno() -> None:
 def test_native_hci_bind_rejects_out_of_range_sockaddr_fields(
     family: int, dev: int, channel: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        ble_link_observability.ctypes, "CDLL", lambda *_args, **_kwargs: pytest.fail("libc.bind called")
-    )
+    monkeypatch.setattr(hci_socket.ctypes, "CDLL", lambda *_args, **_kwargs: pytest.fail("libc.bind called"))
 
     with pytest.raises(ValueError):
-        _native_hci_bind(37, family, dev, channel)
+        native_hci_bind(37, family, dev, channel)
 
 
 @pytest.mark.parametrize("adapter", ["hci", "hci+1", "hci 1", "hci1x", "HCI1", "hci-1", "hci65535"])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from hashlib import sha256
 
 from .physical_recovery import RECORD_SIZE
@@ -24,6 +24,30 @@ def _prefix_borders(pattern: list[bytes]) -> list[int]:
             candidate += 1
         borders[index] = candidate
     return borders
+
+
+def unique_subsequence_offset(pattern: Sequence[bytes], haystack: Iterable[bytes]) -> int | None:
+    """Locate the single contiguous occurrence of ``pattern`` in ``haystack``, as an item index.
+
+    Items are compared by equality (callers pass per-record fingerprints). Overlapping
+    occurrences count separately, so a pattern that can match twice is ambiguous.
+    """
+    if not pattern:
+        raise ValueError("empty pattern cannot be located")
+    borders = _prefix_borders(list(pattern))
+    matched = 0
+    found: list[int] = []
+    for index, item in enumerate(haystack):
+        while matched and pattern[matched] != item:
+            matched = borders[matched - 1]
+        if pattern[matched] == item:
+            matched += 1
+        if matched == len(pattern):
+            found.append(index + 1 - matched)
+            matched = borders[matched - 1]
+    if len(found) > 1:
+        raise ValueError("replay occurrence is ambiguous")
+    return found[0] if found else None
 
 
 def unique_suffix_prefix_overlap(previous: Iterable[bytes], following: Iterable[bytes]) -> int:

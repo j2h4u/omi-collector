@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_admission, ready_ledger, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDBError, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
@@ -190,8 +190,8 @@ def _adapter_case(
     state_db = _StateDB(calls, responses, database_failure)
     store = SimpleNamespace(state_db=state_db)
     time = FrozenPublicTime("unknown", 100, None, "test", False)
-    frontier = ready_bundles._V2Frontier(20, time, None)
-    initial_frontier = ready_bundles._V2Frontier(19, time, None, "physical-marker")
+    frontier = ready_ledger.V2Frontier(20, time, None)
+    initial_frontier = ready_ledger.V2Frontier(19, time, None, "physical-marker")
     group = SimpleNamespace(final_frontier=frontier, initial_frontier=initial_frontier)
     stage = SimpleNamespace(
         artifact_id="artifact",
@@ -211,15 +211,15 @@ def _adapter_case(
         coverage=coverage,
         all_complete=False,
     )
-    monkeypatch.setattr(ready_bundles, "_require_v2_destination", lambda *_args: calls.append("destination"))
+    monkeypatch.setattr(ready_v2_stage, "require_v2_destination", lambda *_args: calls.append("destination"))
 
-    def frontier_payload(item: ready_bundles._V2Frontier) -> str:
+    def frontier_payload(item: ready_ledger.V2Frontier) -> str:
         if item is frontier:
             return "final"
         assert item == replace(initial_frontier, physical_marker=None)
         return "old"
 
-    monkeypatch.setattr(ready_bundles, "_v2_frontier_payload", frontier_payload)
+    monkeypatch.setattr(ready_admission, "v2_frontier_payload", frontier_payload)
 
     def inspect_source(_audio_store: object, _source_id: str) -> tuple[str]:
         calls.append("source")
@@ -227,9 +227,9 @@ def _adapter_case(
             raise source_failure
         return ("new",)
 
-    monkeypatch.setattr(ready_bundles, "_typed_source_coverage_state", inspect_source)
-    return calls, ready_bundles._inspect_v2_commit(
-        cast(InternalAudioStore, store), cast(ready_bundles._V2Commit, proposal), Path("/ready/artifact")
+    monkeypatch.setattr(ready_admission, "typed_source_coverage_state", inspect_source)
+    return calls, ready_v2_stage.inspect_v2_commit(
+        cast(InternalAudioStore, store), cast(ready_v2_stage.V2Commit, proposal), Path("/ready/artifact")
     )
 
 
@@ -252,11 +252,11 @@ def test_adapter_inspects_destination_frontiers_rows_then_sources(monkeypatch: p
 def test_adapter_caught_inspection_failure_classifies_as_third(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
     store = SimpleNamespace(state_db=_StateDB(calls, (), StateDBError("injected")))
-    monkeypatch.setattr(ready_bundles, "_require_v2_destination", lambda *_args: None)
+    monkeypatch.setattr(ready_v2_stage, "require_v2_destination", lambda *_args: None)
     proposal = SimpleNamespace(cohort=None, stage=SimpleNamespace(artifact_id="a"))
     assert (
-        ready_bundles._inspect_v2_commit(
-            cast(InternalAudioStore, store), cast(ready_bundles._V2Commit, proposal), Path("/ready/a")
+        ready_v2_stage.inspect_v2_commit(
+            cast(InternalAudioStore, store), cast(ready_v2_stage.V2Commit, proposal), Path("/ready/a")
         )
         == "third"
     )
@@ -267,11 +267,11 @@ def test_adapter_keeps_corrupt_database_failure_fatal(monkeypatch: pytest.Monkey
     failure.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
     calls: list[str] = []
     store = SimpleNamespace(state_db=_StateDB(calls, (), failure))
-    monkeypatch.setattr(ready_bundles, "_require_v2_destination", lambda *_args: None)
+    monkeypatch.setattr(ready_v2_stage, "require_v2_destination", lambda *_args: None)
     proposal = SimpleNamespace(cohort=None, stage=SimpleNamespace(artifact_id="a"))
     with pytest.raises(FatalInternalAudioStorageError, match="database is corrupt"):
-        ready_bundles._inspect_v2_commit(
-            cast(InternalAudioStore, store), cast(ready_bundles._V2Commit, proposal), Path("/ready/a")
+        ready_v2_stage.inspect_v2_commit(
+            cast(InternalAudioStore, store), cast(ready_v2_stage.V2Commit, proposal), Path("/ready/a")
         )
 
 

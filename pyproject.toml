@@ -95,6 +95,7 @@ ignore = ["ISC001"]
 # Reviewed local subprocesses, test fixtures, controlled SQL and fail-safe diagnostics.
 "scripts/bench_omic16_internal_sqlite.py" = ["S101", "S108", "S603"]
 "scripts/check_packaging_smoke.py" = ["S603"]
+"scripts/clone_audit.py" = ["S603"]
 "scripts/clone_tools.py" = ["S603"]
 "scripts/docker_qa_entrypoint.py" = ["S603", "S606", "S607"]
 "scripts/mutation_campaign.py" = ["S101", "S105", "S603", "S607"]
@@ -105,7 +106,8 @@ ignore = ["ISC001"]
 "src/omi_collector/capture/adapters/quarantine.py" = ["S101", "S608"]
 "src/omi_collector/capture/adapters/staging_store.py" = ["S101", "S608"]
 "src/omi_collector/capture/application/operational_telemetry.py" = ["S101", "S607"]
-"src/omi_collector/cli.py" = ["S101", "S110", "S603"]
+"src/omi_collector/cli.py" = ["S101"]
+"src/omi_collector/systemd_supervisor.py" = ["S603"]
 "src/omi_collector/capture/adapters/attempt_writer.py" = ["S101"]
 "src/omi_collector/capture/adapters/ble_link_observability.py" = ["S101"]
 "src/omi_collector/capture/adapters/operational_status.py" = ["S101"]
@@ -273,3 +275,4 @@ dev = [
     "coverage>=7.14.3",
     "hypothesis>=6,<7",
 ]
+fitness = ["smellcheck==0.4.0"]

@@ -7,14 +7,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard, cast
 
-from omi_collector.capture.adapters import ready_bundles
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateDBError
 from omi_collector.capture.adapters.firmware_observations import (
     FirmwareObservation,
     FirmwareObservationError,
     read_firmware_observations,
 )
-from omi_collector.capture.adapters.ready_bundles import ReadyBundleError
+from omi_collector.capture.adapters.ready_ledger import (
+    ReadyBundleError,
+    entry_count,
+    entry_facts,
+    physical_runs,
+    read_ledger,
+)
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE
 
 
@@ -117,7 +122,7 @@ def collect_spool_window_metrics(publication_root: Path, *, state_db: StateDB | 
 
 def _ready_ledger_entries(state_db: StateDB) -> dict[str, object]:
     try:
-        ledger = ready_bundles._read_ledger(state_db)
+        ledger = read_ledger(state_db)
     except (ReadyBundleError, StateDBError) as error:
         raise SpoolMetricsError(f"ready publication ledger is invalid: {error}") from error
     return cast(dict[str, object], ledger["bundles"])
@@ -157,13 +162,13 @@ def _read_v2_artifact(path: Path, entry: dict[str, object]) -> _BundleMeasuremen
     if audio_size != entry["audio_bytes"] or manifest_size != entry["manifest_bytes"]:
         raise SpoolMetricsError(f"v2 ready artifact sizes conflict with publication ledger: {path}")
     physical = entry.get("lineage_kind") == "physical_byte_span"
-    facts = None if physical else ready_bundles._entry_facts(entry)
-    records = ready_bundles._entry_count(entry) if facts is None else facts.record_count
+    facts = None if physical else entry_facts(entry)
+    records = entry_count(entry) if facts is None else facts.record_count
     return _BundleMeasurement(
         ("ready", path.name),
         records,
         records * RECORD_SIZE,
-        () if facts is None else ready_bundles._physical_runs(facts),
+        () if facts is None else physical_runs(facts),
         cast(int, entry["order"]),
         physical,
     )

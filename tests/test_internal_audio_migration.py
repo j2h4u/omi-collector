@@ -11,12 +11,8 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters.collector_state_db import (
-    _AUDIO_DDL,
-    _V3_REPLAY_PROOF_DDL,
-    StateDB,
-    StateKind,
-)
+from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
+from omi_collector.capture.adapters.collector_state_schema import AUDIO_DDL, V3_REPLAY_PROOF_DDL
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
 from omi_collector.internal_audio_migration import (
     InternalAudioMigrationError,
@@ -114,8 +110,8 @@ def _downgrade_current_database_to_v3(path: Path, *, with_active_proof: bool = T
         connection.execute("DROP TABLE ready_v2_output_stage")
         connection.execute("DROP TABLE ready_replay_proof_page")
         connection.execute("DROP TABLE ready_replay_proof")
-        connection.execute(_V3_REPLAY_PROOF_DDL)
-        connection.execute(_AUDIO_DDL[11])
+        connection.execute(V3_REPLAY_PROOF_DDL)
+        connection.execute(AUDIO_DDL[11])
         if with_active_proof:
             connection.execute(
                 "INSERT INTO ready_replay_proof VALUES (?,?,?,?,?,?,?,?,?,?,?)",

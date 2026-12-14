@@ -10,7 +10,7 @@ from typing import cast
 
 from omi_collector.capture.domain.physical_recovery import RECORD_SIZE, PhysicalSpan
 
-from .internal_audio_store import _authenticated_record_bytes
+from .internal_audio_store import authenticated_record_bytes
 
 
 def source_identity(connection: sqlite3.Connection, source_id: str) -> tuple[int, str]:
@@ -59,7 +59,7 @@ def read_physical_span(connection: sqlite3.Connection, span: PhysicalSpan, page_
         if not rows:
             raise ValueError("physical source ended early")
         for row in rows:
-            record = _authenticated_record_bytes(row[0], row[1], row[2], ordinal)
+            record = authenticated_record_bytes(row[0], row[1], row[2], ordinal)
             chunk = record[skip : skip + remaining]
             yield chunk
             remaining -= len(chunk)

@@ -81,12 +81,24 @@ class StagingFilesystem:
         self.state_db = state_db
         self._statvfs = io.statvfs_fn
         self._durability: DurabilityConfig = io.config.durability
-        self._ready: ReadyConfig = io.config.ready
-        self._terminal_retention_seconds = io.config.staging_retention.terminal_retention_seconds
-        self._active_lease: DeviceLock | None = None
+        self._ready_config: ReadyConfig = io.config.ready
+        self._terminal_retention = io.config.staging_retention.terminal_retention_seconds
+        self._lease: DeviceLock | None = None
         self._lease_mutex = Lock()
         if self.spool == self.capture_root:
             raise StagingError("spool and capture root must be distinct directories")
+
+    @property
+    def active_lease(self) -> DeviceLock | None:
+        return self._lease
+
+    @property
+    def ready_root(self) -> ReadyConfig:
+        return self._ready_config
+
+    @property
+    def terminal_retention_seconds(self) -> float:
+        return self._terminal_retention
 
     @classmethod
     def from_paths(
@@ -207,7 +219,7 @@ class StagingFilesystem:
         try:
             self._prepare_roots()
             self._ensure_directory(self.spool)
-            self._active_lease = lease
+            self._lease = lease
             lease._activate()
             debug_event(
                 "device_lock_acquired",
@@ -218,8 +230,8 @@ class StagingFilesystem:
             )
             yield lease
         finally:
-            if self._active_lease is lease:
-                self._active_lease = None
+            if self._lease is lease:
+                self._lease = None
             lease._release()
             debug_event(
                 "device_lock_released",
@@ -231,7 +243,7 @@ class StagingFilesystem:
             self._lease_mutex.release()
 
     def require_device_lock(self, lease: DeviceLock) -> None:
-        if self._active_lease is not lease or not lease._matches(self):
+        if self._lease is not lease or not lease._matches(self):
             raise AttemptStateError("consuming ring operations require the active spool lock")
 
 

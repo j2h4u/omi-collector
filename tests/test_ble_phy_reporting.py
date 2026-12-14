@@ -81,8 +81,8 @@ def test_full_quality_queue_warns_and_keeps_last_observation(
     from threading import Event
 
     from omi_collector.capture.adapters.collector_state_db import StateDB
-    from omi_collector.capture.adapters.debug_logging import read_runtime_status
     from omi_collector.capture.adapters.quality_metrics import SQLiteQualityMetrics
+    from omi_collector.capture.adapters.runtime_status_projection import read_runtime_status
     from omi_collector.config import QualityMetricsConfig
 
     monkeypatch.setenv("INVOCATION_ID", "1" * 32)

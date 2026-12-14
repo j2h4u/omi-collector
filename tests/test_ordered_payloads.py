@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ordered_payloads
+from omi_collector.capture.adapters import historical_reconciliation, ordered_payloads
 from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import ReadyBundleResult
@@ -68,7 +68,7 @@ def established_predecessor(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *_: ordered_payloads.OrderedPredecessor("f" * 64, "d" * 32, "e" * 64, 100, 444),
     )
     monkeypatch.setattr(ordered_payloads, "completed_physical_originals", lambda *_: frozenset())
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
 
 
 @pytest.mark.usefixtures("established_predecessor")
@@ -234,7 +234,7 @@ def test_ordered_plan_survives_stage_restart_and_ack(tmp_path: Path, monkeypatch
     from omi_collector.capture.domain.clock_state import ClockState
     from test_public_audio_v2_integration import _options, _ready_root
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         root = _ready_root(tmp_path)
@@ -302,7 +302,7 @@ def test_coordinator_publishes_physical_successors_in_order_once(
     from omi_collector.capture.domain.clock_state import ClockState
     from test_public_audio_v2_integration import _options, _ready_root
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     with InternalAudioStore(db) as store:
         root = _ready_root(tmp_path)
@@ -332,7 +332,7 @@ def test_full_replay_receipt_advances_to_next_source_after_restart_and_ack(
     from omi_collector.capture.domain.clock_state import ClockState
     from test_public_audio_v2_integration import _checkpoint, _options, _ready_root
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     root = _ready_root(tmp_path)
     with InternalAudioStore(db) as store:
@@ -360,7 +360,7 @@ def test_coordinator_releases_snapshot_before_audio_scan(tmp_path: Path, monkeyp
     from omi_collector.capture.domain.clock_state import ClockState
     from test_public_audio_v2_integration import _options, _ready_root
 
-    monkeypatch.setattr(ordered_payloads, "historical_decision", lambda *_: "unknown_held")
+    monkeypatch.setattr(historical_reconciliation, "historical_decision", lambda *_: "unknown_held")
     db = StateDB(tmp_path / "state.sqlite3")
     checked_read, checked = _concurrent_scan_reader(db)
 

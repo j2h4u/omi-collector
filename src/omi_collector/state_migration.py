@@ -19,15 +19,17 @@ from omi_collector.capture.adapters.collector_state_db import (
     StateDBError,
     StateDBVersionError,
     StateKind,
-    _validate_audio_schema,
-    _validate_schema,
     raise_if_sqlite_storage_fault,
 )
-from omi_collector.capture.adapters.ready_bundles import (
+from omi_collector.capture.adapters.collector_state_schema import (
+    validate_audio_schema,
+    validate_state_schema,
+)
+from omi_collector.capture.adapters.ready_ledger import (
     ReadyBundleError,
-    _is_sha256,
-    _parse_publication_contract,
-    _v2_config_sha256,
+    is_sha256,
+    parse_publication_contract,
+    v2_config_sha256,
 )
 from omi_collector.capture.domain.publication_contract import ContractMode
 from omi_collector.storage_layout import StorageLayout
@@ -77,8 +79,8 @@ def _validate_current(connection: sqlite3.Connection, *, schema_version: int = _
         raise StateMigrationError("Collector SQLite schema version is unavailable")
     _validate_current_version(version_row[0], schema_version=schema_version)
     try:
-        _validate_schema(connection)
-        _validate_audio_schema(connection, version=schema_version)
+        validate_state_schema(connection)
+        validate_audio_schema(connection, version=schema_version)
     except StateDBError as error:
         raise StateMigrationError("Collector SQLite typed schema is invalid") from error
     if connection.execute("SELECT 1 FROM state WHERE kind IN ('attempt','quarantine') LIMIT 1").fetchone():
@@ -114,7 +116,7 @@ def _validate_v2_only_publication(connection: sqlite3.Connection) -> None:
     except (json.JSONDecodeError, TypeError) as error:
         raise StateMigrationError("Collector publication contract is invalid") from error
     try:
-        parsed_contract = _parse_publication_contract(
+        parsed_contract = parse_publication_contract(
             cast(dict[str, object], contract) if isinstance(contract, dict) else None
         )
     except ReadyBundleError as error:
@@ -187,7 +189,7 @@ def _require_v2_cohort_inventory(
         raise InternalAudioCutoverRequiredError(
             "unsupported publication cohort lifecycle requires stopped-service repair"
         )
-    if any(row[2] != _v2_config_sha256() for row in rows):
+    if any(row[2] != v2_config_sha256() for row in rows):
         raise InternalAudioCutoverRequiredError(
             "legacy or unqualified publication cohort must retire before this release"
         )
@@ -231,7 +233,7 @@ def _validate_v2_cohort_member(
         or start != 0
         or count != admitted_count
         or admitted_lifecycle not in {"sealed_waiting", "blocked"}
-        or not _is_sha256(digest)
+        or not is_sha256(digest)
     ):
         raise InternalAudioCutoverRequiredError("active publication cohort member is invalid")
     if not 0 <= cursor <= count:
@@ -260,8 +262,8 @@ def _validate_v2(connection: sqlite3.Connection) -> None:
     if version_row is None or version_row[0] != _LEGACY_TYPED_SCHEMA:
         raise StateMigrationError("Collector SQLite schema is not v2")
     try:
-        _validate_schema(connection)
-        _validate_audio_schema(connection, version=_LEGACY_TYPED_SCHEMA)
+        validate_state_schema(connection)
+        validate_audio_schema(connection, version=_LEGACY_TYPED_SCHEMA)
     except StateDBError as error:
         raise StateMigrationError("Collector SQLite v2 typed schema is invalid") from error
     if connection.execute("SELECT 1 FROM state WHERE kind IN ('attempt','quarantine') LIMIT 1").fetchone():
@@ -276,8 +278,8 @@ def _validate_v3(connection: sqlite3.Connection) -> None:
     if version_row is None or version_row[0] != _PREVIOUS_TYPED_SCHEMA:
         raise StateMigrationError("Collector SQLite schema is not v3")
     try:
-        _validate_schema(connection)
-        _validate_audio_schema(connection, version=_PREVIOUS_TYPED_SCHEMA)
+        validate_state_schema(connection)
+        validate_audio_schema(connection, version=_PREVIOUS_TYPED_SCHEMA)
     except StateDBError as error:
         raise StateMigrationError("Collector SQLite v3 typed schema is invalid") from error
     if connection.execute("SELECT 1 FROM state WHERE kind IN ('attempt','quarantine') LIMIT 1").fetchone():

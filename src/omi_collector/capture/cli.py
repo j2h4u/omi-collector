@@ -208,6 +208,8 @@ def make_presence_scheduler(
             drain_cooldown_seconds=config.presence.drain_cooldown_seconds,
             arrival_stability_seconds=config.presence.arrival_stability_seconds,
             arrival_max_gap_seconds=config.presence.arrival_max_gap_seconds,
+            scan_window_seconds=config.presence.scan_window_seconds,
+            scan_pause_seconds=config.presence.scan_pause_seconds,
             rapid_backoff=config.retry.rapid_backoff,
             scan_transition_seconds=config.presence.scan_transition_seconds,
             scan_cancel_grace_min_seconds=config.presence.scan_cancel_grace_min_seconds,

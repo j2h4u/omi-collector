@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import ready_bundles
+from omi_collector.capture.adapters import ready_cohort
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import AUDIO_RECORD_SIZE, InternalAudioStore
 from omi_collector.capture.adapters.ready_bundles import (
@@ -17,8 +17,8 @@ from omi_collector.capture.adapters.ready_bundles import (
     ReadyBundleError,
     finalize_public_audio_v2,
     retire_one_covered_typed_source,
-    source_lineage,
 )
+from omi_collector.capture.adapters.ready_ledger import source_lineage
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
 from omi_collector.capture.domain.clock_state import ClockState
 from omi_collector.config import CollectorConfig, ReadyConfig
@@ -267,15 +267,15 @@ def test_accepted_cohort_with_impossible_complete_cursor_fails_stopped(
     ready = _ready_root(tmp_path)
     source_id = "c" * 32
     source = _source(store, source_id, 20, (_record(200),))
-    original = ready_bundles._ensure_v2_stage
+    original = ready_cohort.ensure_v2_stage
 
     def interrupt_before_stage(*_args: object, **_kwargs: object) -> object:
         raise ReadyBundleError("injected restart before stage")
 
-    monkeypatch.setattr(ready_bundles, "_ensure_v2_stage", interrupt_before_stage)
+    monkeypatch.setattr(ready_cohort, "ensure_v2_stage", interrupt_before_stage)
     with pytest.raises(ReadyBundleError, match="injected restart"):
         finalize_public_audio_v2(store, (source,), ready, _options(21))
-    monkeypatch.setattr(ready_bundles, "_ensure_v2_stage", original)
+    monkeypatch.setattr(ready_cohort, "ensure_v2_stage", original)
 
     with closing(database.open_connection()) as connection:
         changed = connection.execute(

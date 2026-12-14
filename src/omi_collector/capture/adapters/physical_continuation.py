@@ -12,6 +12,7 @@ from ..domain.physical_publication import validate_physical_descriptor
 from .collector_state_db import StateKind
 from .internal_audio_store import decode_uint64
 from .physical_source import authenticate_source
+from .ready_ledger import canonical_json, valid_ledger_entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,8 +44,6 @@ def physical_continuation(connection: sqlite3.Connection, marker_id: str) -> Phy
 
     The caller owns one stable read snapshot; no raw data or inferred positions are emitted.
     """
-    from . import ready_bundles as ready
-
     if not connection.in_transaction:
         raise ValueError("physical continuation requires a stable read snapshot")
     marker = _load(connection, StateKind.PHYSICAL_IMPORT, marker_id)
@@ -55,11 +54,7 @@ def physical_continuation(connection: sqlite3.Connection, marker_id: str) -> Phy
     if not isinstance(artifact_id, str):
         raise ValueError("physical continuation artifact is invalid")
     entry = _load(connection, StateKind.READY_PUBLICATION, artifact_id)
-    if (
-        entry is None
-        or not ready._valid_ledger_entry(artifact_id, entry)
-        or entry.get("lineage_kind") != "physical_byte_span"
-    ):
+    if entry is None or not valid_ledger_entry(artifact_id, entry) or entry.get("lineage_kind") != "physical_byte_span":
         raise ValueError("physical continuation has no valid READY custody")
     descriptor = validate_physical_descriptor(
         {
@@ -72,7 +67,7 @@ def physical_continuation(connection: sqlite3.Connection, marker_id: str) -> Phy
             "anchor": marker["anchor"],
         }
     )
-    encoded = ready._canonical(descriptor)
+    encoded = canonical_json(descriptor)
     digest = sha256(encoded).hexdigest()
     if (
         descriptor["source_id"] != marker["source_id"]
@@ -182,8 +177,6 @@ def _verify_completed_ledger(
     receipt: dict[str, object],
     anchor: dict[str, object],
 ) -> None:
-    from . import ready_bundles as ready
-
     physical_id, last_id = receipt["physical_artifact_id"], receipt["last_artifact_id"]
     if not isinstance(physical_id, str) or not isinstance(last_id, str):
         raise ValueError("physical continuation receipt artifact is invalid")
@@ -192,8 +185,8 @@ def _verify_completed_ledger(
     if (
         physical is None
         or last is None
-        or not ready._valid_ledger_entry(physical_id, physical)
-        or not ready._valid_ledger_entry(last_id, last)
+        or not valid_ledger_entry(physical_id, physical)
+        or not valid_ledger_entry(last_id, last)
     ):
         raise ValueError("physical continuation receipt ledger is invalid")
     if (
@@ -214,7 +207,7 @@ def _verify_completed_ledger(
         }
     )
     _require_original_custody(connection, descriptor)
-    digest = sha256(ready._canonical(descriptor)).hexdigest()
+    digest = sha256(canonical_json(descriptor)).hexdigest()
     if (
         descriptor["source_id"] != marker.get("source_id")
         or digest != marker.get("descriptor_sha256")

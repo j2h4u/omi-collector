@@ -12,7 +12,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import collector_state_db
+from omi_collector.capture.adapters import collector_state_db, quarantine_expiry
 from omi_collector.capture.adapters import quarantine as quarantine_module
 from omi_collector.capture.adapters.collector_state_db import StateDBError, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStoreError
@@ -231,7 +231,7 @@ def test_unexpected_quarantine_disposition_is_invalid_without_mutation(
 
         monkeypatch.setattr(quarantine_module, "_db_one", unknown_disposition)
 
-        assert quarantine_module._quarantine_state(store._filesystem, source_id) is QuarantineState.INVALID_EVIDENCE
+        assert quarantine_module.quarantine_state(store._filesystem, source_id) is QuarantineState.INVALID_EVIDENCE
         assert _source_row(store, source_id) == before
     finally:
         attempt.close()
@@ -329,7 +329,7 @@ def test_v2_stage_reference_protects_quarantine_canonical_rows(tmp_path: Path) -
                 ("f" * 64, 0, source_id, 0, 1, (100).to_bytes(8, "big"), (101).to_bytes(8, "big"), "a" * 64),
             )
             connection.commit()
-            assert "ready_v2_stage_range" in quarantine_module._empty_source_delete_eligible_sql()
+            assert "ready_v2_stage_range" in quarantine_expiry.empty_source_delete_eligible_sql()
     finally:
         attempt.close()
 

@@ -24,6 +24,10 @@ _HISTORY = "history"
 _HISTORY_LIMIT = 8
 
 
+class BleScanIncidentError(ValueError):
+    """Stored BLE scan incident evidence is malformed."""
+
+
 class BleScanIncidentStore:
     """Persist one immutable open incident and a small resolved history."""
 
@@ -149,6 +153,66 @@ def project_ble_scan_incident(
         "detected_at": latest.get("detected_at"),
         "resolved_at": latest.get("resolved_at"),
     }
+
+
+def read_ble_scan_incident_summary(state_db: StateDB | StateTransaction) -> dict[str, object]:
+    incident = state_db.get(StateKind.BLE_SCAN_INCIDENT, "open")
+    history = state_db.get(StateKind.BLE_SCAN_INCIDENT, "history")
+    entries: object = history.get("entries", []) if history is not None else []
+    if not _is_list(entries):
+        raise BleScanIncidentError("BLE scan incident history is invalid")
+    latest = entries[-1] if entries and _is_dict(entries[-1]) else {}
+    public_incident = project_ble_scan_incident(incident, history)
+    if incident is None:
+        return {
+            "active": False,
+            **(public_incident or {}),
+            "resolved_count": min(len(entries), 8),
+            "last_resolved_at": latest.get("resolved_at"),
+        }
+    context = incident.get("context")
+    if not _is_dict(context):
+        raise BleScanIncidentError("BLE scan incident context is invalid")
+    diagnostics = incident.get("diagnostics")
+    bluez = diagnostics.get("bluez") if _is_dict(diagnostics) else None
+    hci = diagnostics.get("hci") if _is_dict(diagnostics) else None
+    return {
+        "active": True,
+        **(public_incident or {}),
+        "fault_category": "host_ble_receive_unavailable"
+        if context.get("reason") == "scan_silence"
+        else context.get("reason"),
+        "reason": context.get("reason"),
+        "active_seconds": context.get("active_seconds"),
+        "bleak_callbacks": context.get("bleak_callbacks"),
+        "last_callback_age_seconds": context.get("last_callback_age_seconds"),
+        "threshold_seconds": context.get("threshold_seconds"),
+        "bluez": _incident_diag_summary(bluez, ("powered", "discovering", "devices_count")),
+        "hci": _incident_diag_summary(hci, ("status", "failure", "counts")),
+        "resolved_count": min(len(entries), 8),
+        "last_resolved_at": latest.get("resolved_at"),
+    }
+
+
+def _incident_diag_summary(value: object, keys: tuple[str, ...]) -> dict[str, object]:
+    if not _is_dict(value):
+        return {"available": False}
+    result: dict[str, object] = {"available": value.get("available", value.get("status") == "available") is True}
+    for key in keys:
+        item = value.get(key)
+        if key in {"powered", "discovering"}:
+            result[key] = item if type(item) is bool else None
+        elif key == "devices_count":
+            result[key] = item if type(item) is int and item >= 0 else None
+        elif key == "counts" and _is_dict(item):
+            result[key] = {
+                name: count if type(count) is int and count >= 0 else None
+                for name in ("legacy_advertising", "extended_advertising", "hardware_error", "malformed")
+                if (count := item.get(name)) is not None
+            }
+        elif key in {"status", "failure"}:
+            result[key] = item[:64] if isinstance(item, str) else None
+    return result
 
 
 class ScanDiagnosticsFacade:

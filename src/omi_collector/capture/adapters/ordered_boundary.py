@@ -2,59 +2,24 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import cast
 
-from .collector_state_db import StateKind
+from . import ordered_full_replay, ordered_payloads
 from .internal_audio_store import decode_uint64
+from .ordered_custody_queries import (
+    has_retiring_source_candidate,
+    ordered_ledger,
+    published_markers,
+    read_ordered_replay_receipt,
+    retiring_source_candidate_ids,
+)
 from .ordered_payloads import ordered_physical_predecessor, published_ordered_sources
-
-
-def _ledger(connection: sqlite3.Connection) -> dict[str, dict[str, object]]:
-    from . import ready_bundles as ready
-
-    result: dict[str, dict[str, object]] = {}
-    rows = cast(
-        list[tuple[str, str]],
-        connection.execute(
-            "SELECT id,payload FROM state WHERE kind=? AND id!='frontier'", (StateKind.READY_PUBLICATION.value,)
-        ).fetchall(),
-    )
-    for artifact_id, raw in rows:
-        entry = cast(object, json.loads(raw))
-        if not isinstance(entry, dict) or not ready._valid_ledger_entry(artifact_id, cast(dict[str, object], entry)):
-            raise ValueError("ordered boundary ledger is invalid")
-        validated = cast(dict[str, object], entry)
-        if validated.get("format") == "omi-audio-v2":
-            result[artifact_id] = validated
-    return result
-
-
-def _markers(connection: sqlite3.Connection) -> dict[str, tuple[str, dict[str, object]]]:
-    result: dict[str, tuple[str, dict[str, object]]] = {}
-    rows = cast(
-        list[tuple[str, str]],
-        connection.execute("SELECT id,payload FROM state WHERE kind=?", (StateKind.PHYSICAL_IMPORT.value,)).fetchall(),
-    )
-    for marker_id, raw in rows:
-        marker = cast(object, json.loads(raw))
-        if not isinstance(marker, dict):
-            raise ValueError("ordered boundary marker is invalid")
-        marker = cast(dict[str, object], marker)
-        if marker.get("state") != "published":
-            continue
-        artifact = marker.get("artifact_id")
-        if not isinstance(artifact, str) or artifact in result:
-            raise ValueError("ordered boundary marker is ambiguous")
-        result[artifact] = (marker_id, marker)
-    return result
+from .ready_ledger import source_lineage
 
 
 def _intervening_source(connection: sqlite3.Connection, source_id: str, start: int, end: int, frontier: int) -> bool:
-    from .ordered_full_replay import completed_ordered_replays
-
-    published = published_ordered_sources(connection) | completed_ordered_replays(connection)
+    published = published_ordered_sources(connection) | ordered_full_replay.completed_ordered_replays(connection)
     rows = cast(
         list[tuple[str, bytes]],
         connection.execute(
@@ -74,8 +39,6 @@ def _chain_is_valid(
     current_id: str,
     frontier: int,
 ) -> bool:
-    from . import ready_bundles as ready
-
     while current_id in markers:
         _, marker = markers[current_id]
         ordered_physical_predecessor(connection, current_id)
@@ -99,7 +62,7 @@ def _chain_is_valid(
             continue
         if entries[parent].get("lineage_kind") == "physical_byte_span":
             raise ValueError("ordered boundary numbered predecessor is invalid")
-        lineage = ready.source_lineage(entries[parent])
+        lineage = source_lineage(entries[parent])
         if not lineage:
             raise ValueError("ordered boundary numbered lineage is missing")
         start, end, digest = lineage[-1]
@@ -115,13 +78,13 @@ def _chain_is_valid(
 
 def ordered_physical_boundary(connection: sqlite3.Connection, source_id: str, frontier: int) -> str | None:
     """Return the final physical marker only for a proven contiguous public chain."""
-    entries = _ledger(connection)
+    entries = ordered_ledger(connection)
     if not entries:
         return None
     latest = max(entries, key=lambda key: cast(int, entries[key]["order"]))
     if entries[latest].get("lineage_kind") != "physical_byte_span":
         return None
-    markers = _markers(connection)
+    markers = published_markers(connection)
     if latest not in markers:
         raise ValueError("physical boundary marker is missing")
     latest_marker = markers[latest][1]
@@ -148,17 +111,30 @@ def ordered_physical_boundary(connection: sqlite3.Connection, source_id: str, fr
 
 def ordered_source_held(connection: sqlite3.Connection, source_id: str) -> bool:
     """Keep source bytes required by pending publication or durable replay proof."""
-    from .ordered_full_replay import has_ordered_replay_reference
-    from .ordered_payloads import pending_physical_successor
+    return ordered_payloads.pending_physical_successor(
+        connection, source_id
+    ) or ordered_full_replay.has_ordered_replay_reference(connection, source_id)
 
-    return pending_physical_successor(connection, source_id) or has_ordered_replay_reference(connection, source_id)
+
+def retirement_blocks_compaction(connection: sqlite3.Connection) -> bool:
+    """Find actionable retirement while ignoring rows held for a physical successor."""
+    if not has_retiring_source_candidate(connection):
+        return False
+    own_snapshot = not connection.in_transaction
+    if own_snapshot:
+        connection.execute("BEGIN")
+    try:
+        return any(
+            not ordered_source_held(connection, source_id) for source_id in retiring_source_candidate_ids(connection)
+        )
+    finally:
+        if own_snapshot:
+            connection.rollback()
 
 
 def _matching_replay_markers(
     connection: sqlite3.Connection, completed: frozenset[str], latest: str, minimum_start: int, next_start: int
 ) -> list[tuple[int, str]]:
-    from .ordered_full_replay import read_ordered_replay_receipt
-
     candidates: list[tuple[int, str]] = []
     for replay_id in completed:
         receipt = read_ordered_replay_receipt(connection, replay_id)
@@ -170,20 +146,17 @@ def _matching_replay_markers(
 
 def ordered_replay_boundary(connection: sqlite3.Connection, source_id: str, frontier: int) -> str | None:
     """Bind a numbered successor to a proven full replay without guessing a loss."""
-    from . import ready_bundles as ready
-    from .ordered_full_replay import completed_ordered_replays
-
-    completed = completed_ordered_replays(connection)
+    completed = ordered_full_replay.completed_ordered_replays(connection)
     if not completed:
         return None
-    entries = _ledger(connection)
+    entries = ordered_ledger(connection)
     if not entries:
         return None
     latest = max(entries, key=lambda key: cast(int, entries[key]["order"]))
     entry = entries[latest]
     if entry.get("lineage_kind") == "physical_byte_span":
         return None
-    lineage = ready.source_lineage(entry)
+    lineage = source_lineage(entry)
     if not lineage or lineage[-1][1] != frontier + 1:
         return None
     row = cast(

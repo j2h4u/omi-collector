@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import physical_stage, ready_bundles
+from omi_collector.capture.adapters import physical_stage, ready_bundles, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.physical_audio import prepare_physical_audio
@@ -108,7 +108,7 @@ def _crash_before_repeat_commit(
         return
     db, store, root = context
     with monkeypatch.context() as patch:
-        patch.setattr(ready_bundles, "_commit_v2_stage", lambda *_args: (_ for _ in ()).throw(OSError("crash")))
+        patch.setattr(ready_v2_stage, "commit_v2_stage", lambda *_args: (_ for _ in ()).throw(OSError("crash")))
         with pytest.raises(OSError, match="crash"):
             ready_bundles.finalize_public_audio_v2(store, sources, root, _options(ClockState(), 202, threshold=3600))
     assert db.get(StateKind.PHYSICAL_CONTINUATION, marker_id) is None
@@ -193,9 +193,9 @@ def _assert_continuation(db: StateDB, stage_id: str) -> None:
 def test_acknowledged_anchor_retires_bounded_pages_after_completed_repeat(
     tmp_path: Path, short_remainder: bool, ack_first: bool
 ) -> None:
+    from omi_collector.capture.adapters.ordered_boundary import retirement_blocks_compaction
     from omi_collector.capture.adapters.ordered_retirement import retire_one_ordered_physical_page
     from omi_collector.capture.adapters.physical_continuation import completed_physical_continuation
-    from omi_collector.capture.adapters.sqlite_compaction import _retirement_blocks_compaction
     from test_historical_release_publication import _classify
 
     db = StateDB(tmp_path / "state.sqlite3")
@@ -215,7 +215,7 @@ def test_acknowledged_anchor_retires_bounded_pages_after_completed_repeat(
         assert not retire_one_ordered_physical_page(store, 2)
         with closing(db.open_connection(read_only=True)) as connection:
             continuation = completed_physical_continuation(connection, marker_id)
-            before_compaction = _retirement_blocks_compaction(connection)
+            before_compaction = retirement_blocks_compaction(connection)
         source = store.get_source("a" * 32)
         assert continuation is not None and source is not None
         db.put(
@@ -230,7 +230,7 @@ def test_acknowledged_anchor_retires_bounded_pages_after_completed_repeat(
             },
         )
         with closing(db.open_connection(read_only=True)) as connection:
-            assert _retirement_blocks_compaction(connection) == before_compaction
+            assert retirement_blocks_compaction(connection) == before_compaction
         if not ack_first:
             assert not retire_one_ordered_physical_page(store, 2)
             assert len(ready_bundles.retire_acknowledged_public_audio_v2(root, db, checkpoint)) == 1
@@ -391,19 +391,19 @@ def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
         stage_id = _publish_multi_group_physical(db, store, root)
         _classify(db, frozenset({"a" * 32}))
         repeat = ready_bundles.SqlitePublicationSource(store, "b" * 32)
-        original = ready_bundles._commit_v2_stage_once
-        original_inspect = ready_bundles._inspect_v2_commit
+        original = ready_v2_stage.commit_v2_stage_once
+        original_inspect = ready_v2_stage.inspect_v2_commit
         calls = 0
         inspected: list[str] = []
 
         def inspect_after_error(
-            audio_store: InternalAudioStore, proposal: ready_bundles._V2Commit, destination: Path
+            audio_store: InternalAudioStore, proposal: ready_v2_stage.V2Commit, destination: Path
         ) -> str:
             result = original_inspect(audio_store, proposal, destination)
             inspected.append(result)
             return result
 
-        def interrupt_after_commit(audio_store: InternalAudioStore, proposal: ready_bundles._V2Commit) -> None:
+        def interrupt_after_commit(audio_store: InternalAudioStore, proposal: ready_v2_stage.V2Commit) -> None:
             nonlocal calls
             original(audio_store, proposal)
             calls += 1
@@ -416,8 +416,8 @@ def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
                 raise OSError("last response lost")
 
         with monkeypatch.context() as patch:
-            patch.setattr(ready_bundles, "_commit_v2_stage_once", interrupt_after_commit)
-            patch.setattr(ready_bundles, "_inspect_v2_commit", inspect_after_error)
+            patch.setattr(ready_v2_stage, "commit_v2_stage_once", interrupt_after_commit)
+            patch.setattr(ready_v2_stage, "inspect_v2_commit", inspect_after_error)
             with pytest.raises(OSError, match="first response lost"):
                 ready_bundles.finalize_public_audio_v2(
                     store, (repeat,), root, _options(ClockState(), 202, threshold=3600)

@@ -85,23 +85,23 @@ def test_pending_history_keeps_drain_permit_for_later_publication(tmp_path: Path
 def test_previously_accepted_cohort_can_resume_before_pending_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omi_collector.capture.adapters import ready_bundles
+    from omi_collector.capture.adapters import ready_v2_stage
 
     database = StateDB(tmp_path / "state.sqlite3")
     ready = _ready_root(tmp_path)
     with InternalAudioStore(database) as store:
         source = _source(store, "a" * 32, 30, (_record(30),))
-        original = ready_bundles._materialize_v2_stage_with_failure_latch
+        original = ready_v2_stage.materialize_v2_stage_with_failure_latch
 
         def interrupt(*_args: object, **_kwargs: object) -> object:
             raise ReadyBundleError("injected interruption")
 
-        monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", interrupt)
+        monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", interrupt)
         with pytest.raises(ReadyBundleError, match="injected interruption"):
             finalize_public_audio_v2(store, (source,), ready, _options(ClockState(), 31))
         historical = _source(store, "b" * 32, 20, (_record(20),))
         _hold_historical_source(database, historical.source_id)
-        monkeypatch.setattr(ready_bundles, "_materialize_v2_stage_with_failure_latch", original)
+        monkeypatch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", original)
         resumed = finalize_public_audio_v2(store, (historical,), ready, _options(ClockState(), 31))
         assert resumed.state is ReadyOutcomeState.PUBLISHED
         assert resumed.published[0].next_sequence == 31

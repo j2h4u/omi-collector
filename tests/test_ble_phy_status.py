@@ -5,8 +5,8 @@ from typing import cast
 import pytest
 
 from omi_collector.capture.adapters.collector_state_db import StateDB
-from omi_collector.capture.adapters.debug_logging import read_runtime_status, write_runtime_status_event
 from omi_collector.capture.adapters.operational_status import OperationalIdentity
+from omi_collector.capture.adapters.runtime_status_projection import read_runtime_status, write_runtime_status_event
 from omi_collector.operator_status import _project_runtime_status
 
 INVOCATION = "00000000000000000000000000000001"

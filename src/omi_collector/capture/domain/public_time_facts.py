@@ -6,8 +6,8 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass
 
-from ..domain.clock_state import ClockState
-from ..domain.public_audio_v2 import FrozenPublicTime, Quality
+from .clock_state import ClockState
+from .public_audio_v2 import FrozenPublicTime, Quality
 
 _UINT32_MAX = (1 << 32) - 1
 _UINT64_MAX = (1 << 64) - 1

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from omi_collector.capture.adapters.collector_state_db import StateDB
 from omi_collector.capture.adapters.internal_audio_store import DrainCheckpoint, InternalAudioStore
+from omi_collector.capture.adapters.staging_inventory import typed_publication_source_ids
 from omi_collector.internal_audio_migration import initialize_collector_state
 from omi_collector.storage_layout import _storage_layout
 
@@ -71,17 +72,17 @@ def test_v4_unpublished_sources_keep_separate_historical_custody(tmp_path: Path)
         store.seal_source(new_id, leg_generation=1, expected_count=1, expected_sha256=source.committed_sha256)
     from omi_collector.capture.adapters.ready_bundles import (
         SqlitePublicationSource,
-        _typed_source_admissions,
         historical_admission_frontier,
+        typed_source_admissions,
     )
     from staging_test_factory import StagingStore
 
     staging = StagingStore(tmp_path / "spool", tmp_path / "capture", state_db=db)
-    candidates = staging._typed_publication_source_ids()
+    candidates = typed_publication_source_ids(staging.state_db)
     assert candidates == (before_id, historical_id, backlog_id, new_id)
     with InternalAudioStore(db, chunk_limit=128) as store:
         sources = tuple(SqlitePublicationSource(store, source_id) for source_id in candidates)
-        admitted = _typed_source_admissions(store, sources, None)
+        admitted = typed_source_admissions(store, sources, None)
         assert tuple(item.snapshot.source_id for item in admitted) == (new_id,)
     assert historical_admission_frontier(db, 201, frozenset(candidates)) == 0
     assert staging.pending_attempts() == ()
@@ -92,7 +93,7 @@ def test_v4_unpublished_sources_keep_separate_historical_custody(tmp_path: Path)
 
 
 def test_v4_accepted_cohort_remains_admitted_after_migration(tmp_path: Path) -> None:
-    from omi_collector.capture.adapters.ready_bundles import _v2_config_sha256
+    from omi_collector.capture.adapters.ready_ledger import v2_config_sha256
     from staging_test_factory import StagingStore
 
     layout = _storage_layout(tmp_path)
@@ -112,7 +113,7 @@ def test_v4_accepted_cohort_remains_admitted_after_migration(tmp_path: Path) -> 
         connection.execute(
             "INSERT INTO publication_cohort(cohort_id,lifecycle,accepted_permit,drained_threshold,cursor,config_digest) "
             "VALUES (?,'accepted',?,1,0,?)",
-            (cohort_id, cohort_id, _v2_config_sha256()),
+            (cohort_id, cohort_id, v2_config_sha256()),
         )
         connection.execute(
             "INSERT INTO publication_cohort_member(cohort_id,member_ordinal,source_id,slice_start,slice_count, "
@@ -137,4 +138,4 @@ def test_v4_accepted_cohort_remains_admitted_after_migration(tmp_path: Path) -> 
         ).fetchone() == ("admitted",)
         assert connection.execute("SELECT source_id FROM publication_cohort_member").fetchone() == (source_id,)
     staging = StagingStore(tmp_path / "spool", tmp_path / "capture", state_db=db)
-    assert staging._typed_publication_source_ids() == (source_id,)
+    assert typed_publication_source_ids(staging.state_db) == (source_id,)

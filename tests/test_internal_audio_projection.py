@@ -10,11 +10,13 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import internal_audio_store
+from omi_collector.capture.adapters import utc_projection
 from omi_collector.capture.adapters.collector_state_db import StateDB, _GuardedConnection
 from omi_collector.capture.adapters.internal_audio_store import (
     DrainCheckpoint,
     InternalAudioStore,
+)
+from omi_collector.capture.adapters.utc_projection import (
     clock_mapping_revision,
     refresh_utc_projection,
 )
@@ -315,7 +317,7 @@ def test_projection_preserves_direct_corruption_when_rollback_fails(
             original_rollback(connection)
         raise rollback_failure
 
-    monkeypatch.setattr(internal_audio_store, "_stale_projection_rows", fail_rows)
+    monkeypatch.setattr(utc_projection, "_stale_projection_rows", fail_rows)
     monkeypatch.setattr(_GuardedConnection, "rollback", failing_rollback)
     with pytest.raises(FatalInternalAudioStorageError) as raised:
         refresh_utc_projection(db)
@@ -347,7 +349,7 @@ def test_projection_unresolved_ordinary_rollback_is_fatal_and_leaves_no_mutation
     def failing_rollback(_connection: sqlite3.Connection) -> None:
         raise rollback_failure
 
-    monkeypatch.setattr(internal_audio_store, "_stale_projection_rows", fail_rows)
+    monkeypatch.setattr(utc_projection, "_stale_projection_rows", fail_rows)
     monkeypatch.setattr(_GuardedConnection, "rollback", failing_rollback)
     with pytest.raises(FatalInternalAudioStorageError, match="could not be rolled back"):
         refresh_utc_projection(db)

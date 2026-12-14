@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import quote
 
-from omi_collector.capture.adapters.collector_state_db import StateDBError, _decode
-from omi_collector.capture.adapters.ready_bundles import _valid_ledger_entry
+from omi_collector.capture.adapters.collector_state_db import StateDBError, decode_state_payload
+from omi_collector.capture.adapters.ready_ledger import valid_ledger_entry
 
 _ARGUMENT_COUNT = 2
 _LEDGER_ROW_COLUMN_COUNT = 2
@@ -27,12 +27,12 @@ def _valid_ledger_rows(cursor: sqlite3.Cursor) -> bool:
         bundle_id, raw_payload = row
         if not isinstance(bundle_id, str) or not isinstance(raw_payload, str):
             return False
-        entry = _decode(raw_payload)
+        entry = decode_state_payload(raw_payload)
         if bundle_id == "frontier":
             value = entry.get("value")
             if set(entry) != {"value"} or type(value) is not int or value < 0:
                 return False
-        elif not _valid_ledger_entry(bundle_id, entry):
+        elif not valid_ledger_entry(bundle_id, entry):
             return False
 
 

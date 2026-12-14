@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-import omi_collector.capture.adapters.public_time_facts as public_time_facts
-from omi_collector.capture.adapters.public_time_facts import (
+import omi_collector.capture.domain.public_time_facts as public_time_facts
+from omi_collector.capture.domain.clock_state import ClockIntent, ClockRange, ClockState
+from omi_collector.capture.domain.public_time_facts import (
     FrozenTimePredecessor,
     PublicTimeProjection,
 )
-from omi_collector.capture.domain.clock_state import ClockIntent, ClockRange, ClockState
 
 
 def _mapped(

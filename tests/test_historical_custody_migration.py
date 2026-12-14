@@ -139,3 +139,53 @@ def test_v4_accepted_cohort_remains_admitted_after_migration(tmp_path: Path) -> 
         assert connection.execute("SELECT source_id FROM publication_cohort_member").fetchone() == (source_id,)
     staging = StagingStore(tmp_path / "spool", tmp_path / "capture", state_db=db)
     assert typed_publication_source_ids(staging.state_db) == (source_id,)
+
+
+def test_historical_proven_frontier_skips_proven_empty_unknown_held_row(tmp_path: Path) -> None:
+    import json
+
+    from omi_collector.capture.adapters.collector_state_db import StateDB
+    from omi_collector.capture.adapters.internal_audio_store import encode_uint64
+    from omi_collector.capture.adapters.ready_admission import historical_proven_frontier
+
+    database = StateDB(tmp_path / "state.sqlite3")
+    from hashlib import sha256
+
+    empty_id = "e" * 32
+    empty_sha = sha256().hexdigest()
+    with database.typed_write_transaction() as connection:
+        connection.execute(
+            "INSERT INTO capture_source (source_id, source_type, lifecycle, sequence_start, sequence_limit, "
+            "current_leg_generation, current_leg_start, current_leg_count, committed_count, committed_sha256, "
+            "block_reason, quarantine_disposition, quarantine_opaque, terminal_time, retention_deadline, "
+            "certified_prefix_count, coverage_digest) "
+            "VALUES (?, 'quarantine', 'blocked', ?, ?, 0, ?, 0, 0, ?, 'terminal prefix residual', 'unprocessable', 0, "
+            "'10', '20', NULL, NULL)",
+            (empty_id, encode_uint64(100), encode_uint64(150), encode_uint64(100), empty_sha),
+        )
+        connection.execute(
+            "INSERT INTO capture_historical_custody (source_id, prior_source_type, prior_lifecycle, prior_count, "
+            "prior_sha256, prior_certified_count, prior_coverage_digest, disposition) "
+            "VALUES (?, 'quarantine', 'blocked', 0, ?, NULL, NULL, 'pending')",
+            (empty_id, empty_sha),
+        )
+        connection.execute(
+            "INSERT INTO state (kind, id, payload) VALUES ('confirmed_loss', 'ledger', ?)",
+            (json.dumps({"schema_version": 1, "losses": []}),),
+        )
+        connection.execute(
+            "INSERT INTO state (kind, id, payload) VALUES ('historical_resolution', ?, ?)",
+            (
+                empty_id,
+                json.dumps(
+                    {
+                        "version": 1,
+                        "decision": "unknown_held",
+                        "source_identity": ["quarantine", "blocked", 100, 150, 0, empty_sha, None, None, None, None],
+                        "prior_identity": ["quarantine", "blocked", 0, empty_sha, None, None],
+                        "loss_evidence": None,
+                    }
+                ),
+            ),
+        )
+        assert historical_proven_frontier(connection, 500, frozenset()) == 500

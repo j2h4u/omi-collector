@@ -18,6 +18,29 @@ from .ordered_payloads import ordered_physical_predecessor, published_ordered_so
 from .ready_ledger import source_lineage
 
 
+def _is_settled_framing_quarantine(connection: sqlite3.Connection, source_id: str) -> bool:
+    """Return True when ``source_id`` is a blocked framing quarantine whose incident is settled."""
+    has_incidents = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='capture_framing_incident'"
+        ).fetchone()
+        is not None
+    )
+    if not has_incidents:
+        return False
+    row = cast(
+        tuple[object] | None,
+        connection.execute(
+            "SELECT 1 FROM capture_source s "
+            "JOIN capture_framing_incident i ON i.incident_id = s.source_id "
+            "WHERE s.source_id = ? AND s.lifecycle = 'blocked' AND s.block_reason = 'framing_unresolved' "
+            "AND i.status = 'settled' AND i.verified_conflict = 0 LIMIT 1",
+            (source_id,),
+        ).fetchone(),
+    )
+    return row is not None
+
+
 def _intervening_source(connection: sqlite3.Connection, source_id: str, start: int, end: int, frontier: int) -> bool:
     published = published_ordered_sources(connection) | ordered_full_replay.completed_ordered_replays(connection)
     rows = cast(
@@ -29,7 +52,12 @@ def _intervening_source(connection: sqlite3.Connection, source_id: str, start: i
             (source_id, start.to_bytes(8, "big"), end.to_bytes(8, "big")),
         ).fetchall(),
     )
-    return any(other_id not in published and decode_uint64(raw_start) > frontier for other_id, raw_start in rows)
+    return any(
+        other_id not in published
+        and decode_uint64(raw_start) > frontier
+        and not _is_settled_framing_quarantine(connection, other_id)
+        for other_id, raw_start in rows
+    )
 
 
 def _chain_is_valid(

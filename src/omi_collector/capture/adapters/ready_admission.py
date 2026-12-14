@@ -460,6 +460,11 @@ def historical_proven_frontier(connection: sqlite3.Connection, frontier: int, so
         completed_physical_originals(connection)
         | published_ordered_sources(connection)
         | completed_ordered_replays(connection)
+        | frozenset(
+            row.source_id
+            for row in historical_rows(connection)
+            if row.committed_count == 0 and empty_custody_is_proven(connection, row)
+        )
     )
     permit = find_physical_continuation(connection, source_ids)
     if permit is not None:

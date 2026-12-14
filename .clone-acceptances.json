@@ -260,6 +260,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "1e4d609f918afe7d1f25fd26460c99e5360621619aad62e01a1947e78cca72c7",
+      "count": 1,
+      "reason": "Static SQL and quarantine_transition boilerplate for settled framing expiry."
+    },
+    {
+      "detector": "jscpd",
       "identity": "1e8aacfc466aca6ccfd55a678d4e902113d06a79e49bc54202aee2a64393b49c",
       "count": 1,
       "reason": "Typer command signatures, lazy imports, confirmations and guarded contexts belong to distinct init/recovery/PHY/probe/info/metrics commands with different side effects. Matching option/exception syntax is intentional command-boundary shape, not one operation. Reviewed pair: src/omi_collector/cli.py:667-677 ~ src/omi_collector/cli.py:697-707."
@@ -1100,6 +1106,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "b2d4fd32a13548da80d4495f36a4bdefefed06add6c441bf48003ec4ffcddbb0",
+      "count": 1,
+      "reason": "Static SQL and quarantine_transition boilerplate for settled framing expiry."
+    },
+    {
+      "detector": "jscpd",
       "identity": "b31af38303f598f83baed9d12d48b9a4703658733837af14d4823f53922faa26",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -1781,6 +1793,12 @@
       "identity": "3585a0a58dc629269cec64fc0aa0509a2db3c58ca4eb528d745885fe2d9954e6",
       "count": 1,
       "reason": "Fresh attempt creation and lease-bound resume instantiate the same typed store configuration but perform different source validation, creation, promotion and cleanup. Constructor call repetition is explicit resource ownership at distinct entry points, not a second storage algorithm. Reviewed pair: src/omi_collector/capture/adapters/staging_store.py:1097-1104 ~ src/omi_collector/capture/adapters/staging_store.py:1150-1157."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "35e0db92e6dbc74f55d6ecd13a26f1added60d208695b44bf10f57d240921081",
+      "count": 1,
+      "reason": "Static SQL and quarantine_transition boilerplate for settled framing expiry."
     },
     {
       "detector": "pyscn",

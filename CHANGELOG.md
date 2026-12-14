@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.36](https://github.com/j2h4u/omi-collector/compare/v1.1.35...v1.1.36) (2026-12-14)
+
+
+### Fixes
+
+* unblock live handoff past settled framing quarantine and empty historical custody ([#402](https://github.com/j2h4u/omi-collector/issues/402)) ([0267930](https://github.com/j2h4u/omi-collector/commit/0267930f469085ab92d288849f94206f4c56a41b))
+
+
+### Maintenance
+
+* **deps:** bump the python-minor-patch group across 1 directory with 3 updates ([#400](https://github.com/j2h4u/omi-collector/issues/400)) ([a0f4e6d](https://github.com/j2h4u/omi-collector/commit/a0f4e6d611d46aad1eb9a1becbb51524a894bb9c))
+
 ## [1.1.35](https://github.com/j2h4u/omi-collector/compare/v1.1.34...v1.1.35) (2026-12-14)
 
 

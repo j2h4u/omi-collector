@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/j2h4u/omi-collector/compare/v1.1.36...v1.2.0) (2026-12-14)
+
+
+### Features
+
+* apply 72h retention expiry to settled framing quarantine payloads ([#404](https://github.com/j2h4u/omi-collector/issues/404)) ([4ab4558](https://github.com/j2h4u/omi-collector/commit/4ab455896186b739dd9d4c9dc7790096e399a7f0))
+
 ## [1.1.36](https://github.com/j2h4u/omi-collector/compare/v1.1.35...v1.1.36) (2026-12-14)
 
 

@@ -532,7 +532,7 @@ def test_help_shows_version_as_a_flag() -> None:
     assert result.returncode == 0
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     assert "--version" in output, output
-    assert re.search(r"--version\s+Show the installed version and exit\.", output), output
+    assert re.search(r"--version\s+(?:<bool>\s+)?Show the installed version and exit\.", output), output
 
 
 def test_health_command_reports_ok() -> None:

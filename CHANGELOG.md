@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.35](https://github.com/j2h4u/omi-collector/compare/v1.1.34...v1.1.35) (2026-12-14)
+
+
+### Maintenance
+
+* **deps:** bump the github-actions group across 1 directory with 5 updates ([#399](https://github.com/j2h4u/omi-collector/issues/399)) ([0918604](https://github.com/j2h4u/omi-collector/commit/0918604ea3455d52e83d0c3a894ef603bb08bf3b))
+
+
+### Refactoring
+
+* stratified design waves 1-4, BLE scan duty-cycling, and QA sync ([#398](https://github.com/j2h4u/omi-collector/issues/398)) ([1e8f9f1](https://github.com/j2h4u/omi-collector/commit/1e8f9f1eae7fc0fe321bf2e652bbd6a300e95a39))
+
 ## [1.1.34](https://github.com/j2h4u/omi-collector/compare/v1.1.33...v1.1.34) (2026-12-05)
 
 

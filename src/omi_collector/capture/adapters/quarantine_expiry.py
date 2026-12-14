@@ -110,6 +110,7 @@ def _sweep_terminal_transaction(
             changes_before = connection.total_changes
             _classify_standalone_typed_evidence(connection, now_ns, retention_seconds)
             _classify_one_typed_opaque(connection, now_ns, retention_seconds)
+            _classify_settled_framing_quarantine(connection, now_ns, retention_seconds)
             classification_changed = connection.total_changes != changes_before
             expiry_changes_before = connection.total_changes
             removed.extend(_expire_due_quarantine(connection, now_ns, chunk_limit, should_defer))
@@ -143,6 +144,8 @@ def _expire_due_quarantine(
                 removed.append(source)
     if remaining and not should_defer():
         _sweep_one_expired_standalone(connection, now_ns, remaining)
+    if remaining and not should_defer():
+        _expire_settled_framing_quarantine(connection, now_ns, remaining, removed)
     return tuple(removed)
 
 
@@ -533,3 +536,169 @@ def _delete_expired_typed_source(
             (StateKind.PACKET_SUMMARY.value, source_id),
         )
     return removed
+
+
+_CLASSIFY_SETTLED_FRAMING_SQL = (
+    "UPDATE capture_source SET quarantine_disposition = 'unprocessable', "
+    "terminal_reason = 'settled framing quarantine', terminal_time = ?, "
+    "retention_deadline = ?, certified_prefix_count = NULL, coverage_digest = NULL "
+    "WHERE source_type = 'quarantine' AND lifecycle = 'blocked' AND block_reason = 'framing_unresolved' "
+    "AND quarantine_disposition = 'unclassified' AND retention_deadline IS NULL "
+    "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
+    "WHERE h.source_id = capture_source.source_id AND (h.disposition = 'pending' OR h.prior_lifecycle = 'blocked')) "
+    "AND ("
+    "EXISTS (SELECT 1 FROM capture_framing_incident i "
+    "WHERE i.incident_id = capture_source.source_id AND i.status = 'settled' AND i.verified_conflict = 0) "
+    "OR ("
+    "NOT EXISTS (SELECT 1 FROM capture_framing_incident i WHERE i.incident_id = capture_source.source_id) "
+    "AND EXISTS (SELECT 1 FROM capture_recovery_candidate c "
+    "JOIN capture_framing_incident i ON i.incident_id = c.incident_id "
+    "WHERE c.source_id = capture_source.source_id AND i.status = 'settled' AND i.verified_conflict = 0) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_recovery_candidate c "
+    "JOIN capture_framing_incident i ON i.incident_id = c.incident_id "
+    "WHERE c.source_id = capture_source.source_id AND (i.status != 'settled' OR i.verified_conflict != 0))"
+    ")"
+    ")"
+)
+
+_NEXT_EXPIRED_SETTLED_FRAMING_SQL = (
+    "SELECT source_id FROM capture_source "
+    "WHERE source_type = 'quarantine' AND lifecycle = 'blocked' AND block_reason = 'framing_unresolved' "
+    "AND quarantine_disposition = 'unprocessable' AND terminal_reason = 'settled framing quarantine' "
+    "AND retention_deadline != '' AND retention_deadline NOT GLOB '*[^0-9]*' "
+    "AND CAST(retention_deadline AS INTEGER) <= ? "
+    "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
+    "WHERE h.source_id = capture_source.source_id AND (h.disposition = 'pending' OR h.prior_lifecycle = 'blocked')) "
+    "AND ("
+    "EXISTS (SELECT 1 FROM capture_framing_incident i "
+    "WHERE i.incident_id = capture_source.source_id AND i.status = 'settled' AND i.verified_conflict = 0) "
+    "OR ("
+    "NOT EXISTS (SELECT 1 FROM capture_framing_incident i WHERE i.incident_id = capture_source.source_id) "
+    "AND EXISTS (SELECT 1 FROM capture_recovery_candidate c "
+    "JOIN capture_framing_incident i ON i.incident_id = c.incident_id "
+    "WHERE c.source_id = capture_source.source_id AND i.status = 'settled' AND i.verified_conflict = 0) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_recovery_candidate c "
+    "JOIN capture_framing_incident i ON i.incident_id = c.incident_id "
+    "WHERE c.source_id = capture_source.source_id AND (i.status != 'settled' OR i.verified_conflict != 0))"
+    ")"
+    ") "
+    "AND NOT EXISTS (SELECT 1 FROM publication_cohort_member m WHERE m.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM ready_stage_range r WHERE r.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM ready_v2_stage_range r WHERE r.source_id = capture_source.source_id) "
+    "AND ("
+    "EXISTS (SELECT 1 FROM capture_record r WHERE r.source_id = capture_source.source_id) OR "
+    "EXISTS (SELECT 1 FROM capture_tail t WHERE t.source_id = capture_source.source_id) OR "
+    "EXISTS (SELECT 1 FROM capture_conflict c WHERE c.source_id = capture_source.source_id) OR "
+    "EXISTS (SELECT 1 FROM capture_observation o WHERE o.source_id = capture_source.source_id) OR "
+    "EXISTS (SELECT 1 FROM capture_evidence e WHERE e.source_id = capture_source.source_id) OR "
+    "NOT EXISTS (SELECT 1 FROM capture_framing_incident i WHERE i.incident_id = capture_source.source_id)"
+    ") ORDER BY source_id LIMIT 1"
+)
+
+
+def _classify_settled_framing_quarantine(
+    connection: sqlite3.Connection,
+    now_ns: int,
+    retention_seconds: float,
+) -> None:
+    """Start the retention clock on framing_unresolved sources whose incident is settled without conflict."""
+    decision = quarantine_transition(
+        QuarantineDisposition.UNCLASSIFIED,
+        MarkUnprocessable("settled framing quarantine"),
+    )
+    if decision.action is not QuarantineAction.MARK_UNPROCESSABLE:
+        return
+    terminal_time = str(now_ns)
+    deadline = str(now_ns + _seconds_to_nanoseconds(retention_seconds))
+    connection.execute(_CLASSIFY_SETTLED_FRAMING_SQL, (terminal_time, deadline))
+
+
+def _next_expired_settled_framing_source(connection: sqlite3.Connection, now_ns: int) -> str | None:
+    row = cast(
+        tuple[object] | None,
+        _db_one(connection.execute(_NEXT_EXPIRED_SETTLED_FRAMING_SQL, (now_ns,))),
+    )
+    return None if row is None else str(row[0])
+
+
+def _delete_settled_framing_payloads(connection: sqlite3.Connection, source_id: str, limit: int) -> int:
+    remaining = limit
+    for sql, three_args in (
+        (
+            (
+                "DELETE FROM capture_record WHERE source_id = ? AND ordinal IN "
+                "(SELECT ordinal FROM capture_record WHERE source_id = ? ORDER BY ordinal LIMIT ?)"
+            ),
+            True,
+        ),
+        (
+            (
+                "DELETE FROM capture_tail WHERE source_id = ? AND source_id IN "
+                "(SELECT source_id FROM capture_tail WHERE source_id = ? LIMIT ?)"
+            ),
+            True,
+        ),
+        (
+            (
+                "DELETE FROM capture_conflict WHERE source_id = ? AND chunk_ordinal IN "
+                "(SELECT chunk_ordinal FROM capture_conflict WHERE source_id = ? ORDER BY chunk_ordinal LIMIT ?)"
+            ),
+            True,
+        ),
+        ("DELETE FROM capture_observation_chunk WHERE source_id = ? AND ? >= 0", False),
+        ("DELETE FROM capture_observation WHERE source_id = ? AND ? >= 0", False),
+        (
+            (
+                "DELETE FROM capture_evidence_chunk WHERE (evidence_id, chunk_ordinal) IN "
+                "(SELECT c.evidence_id, c.chunk_ordinal FROM capture_evidence_chunk c "
+                "JOIN capture_evidence e ON e.evidence_id = c.evidence_id "
+                "WHERE e.source_id = ? ORDER BY c.evidence_id, c.chunk_ordinal LIMIT ?)"
+            ),
+            False,
+        ),
+        (
+            (
+                "DELETE FROM capture_evidence WHERE evidence_id IN "
+                "(SELECT evidence_id FROM capture_evidence WHERE source_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM capture_evidence_chunk c WHERE c.evidence_id = capture_evidence.evidence_id) "
+                "ORDER BY evidence_id LIMIT ?)"
+            ),
+            False,
+        ),
+    ):
+        if remaining <= 0:
+            break
+        params = (source_id, source_id, remaining) if three_args else (source_id, remaining)
+        remaining -= connection.execute(sql, params).rowcount
+    return limit - remaining
+
+
+def _expire_settled_framing_quarantine(
+    connection: sqlite3.Connection,
+    now_ns: int,
+    chunk_limit: int,
+    removed: list[str],
+) -> None:
+    source_id = _next_expired_settled_framing_source(connection, now_ns)
+    if source_id is None:
+        return
+    _delete_settled_framing_payloads(connection, source_id, chunk_limit)
+    has_payload = _db_one(
+        connection.execute(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM capture_record WHERE source_id = ?) OR "
+            "EXISTS (SELECT 1 FROM capture_tail WHERE source_id = ?) OR "
+            "EXISTS (SELECT 1 FROM capture_conflict WHERE source_id = ?) OR "
+            "EXISTS (SELECT 1 FROM capture_observation WHERE source_id = ?) OR "
+            "EXISTS (SELECT 1 FROM capture_evidence WHERE source_id = ?)",
+            (source_id, source_id, source_id, source_id, source_id),
+        )
+    )
+    has_incident = _db_one(
+        connection.execute("SELECT 1 FROM capture_framing_incident WHERE incident_id = ?", (source_id,))
+    )
+    if has_payload is None and has_incident is None:
+        connection.execute("DELETE FROM capture_recovery_candidate WHERE source_id = ?", (source_id,))
+        connection.execute("DELETE FROM capture_read_leg WHERE source_id = ?", (source_id,))
+        deleted = connection.execute("DELETE FROM capture_source WHERE source_id = ?", (source_id,))
+        if deleted.rowcount > 0:
+            removed.append(source_id)

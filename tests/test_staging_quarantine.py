@@ -1064,3 +1064,91 @@ def test_legacy_terminal_source_with_only_unconfirmed_bytes_is_preserved(
         assert attempt_source(store, source_id) is not None
     finally:
         attempt.close()
+
+
+def test_settled_framing_quarantine_expires_payloads_after_72h_and_keeps_incident(tmp_path: Path) -> None:
+    from omi_collector.capture.adapters.framing_incidents import settle_unavailable
+    from omi_collector.capture.adapters.quarantine_expiry import sweep_terminal_quarantine
+
+    store = _store(tmp_path)
+    attempt = _attempt(store, count=2)
+    attempt.accept_chunk(100, _record(1))
+    attempt.close()
+    (quarantined,) = store.quarantine_pending("interrupted")
+    settle_unavailable(store.state_db, 105, 106)
+
+    t0 = 1_000_000_000_000
+    retention_seconds = 72 * 3600.0
+    first = sweep_terminal_quarantine(store.state_db, now_ns=t0, retention_seconds=retention_seconds)
+    assert first.progressed is True
+
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        row = cast(
+            tuple[object, ...] | None,
+            connection.execute(
+                "SELECT quarantine_disposition, terminal_reason, retention_deadline FROM capture_source WHERE source_id = ?",
+                (quarantined,),
+            ).fetchone(),
+        )
+        assert row is not None and tuple(row) == (
+            "unprocessable",
+            "settled framing quarantine",
+            str(t0 + int(retention_seconds * 1_000_000_000)),
+        )
+        assert (
+            connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id = ?", (quarantined,)).fetchone()[0]
+            == 1
+        )
+
+    before_deadline = sweep_terminal_quarantine(
+        store.state_db,
+        now_ns=t0 + int(retention_seconds * 1_000_000_000) - 1,
+        retention_seconds=retention_seconds,
+    )
+    assert before_deadline.progressed is False
+
+    after_deadline = sweep_terminal_quarantine(
+        store.state_db,
+        now_ns=t0 + int(retention_seconds * 1_000_000_000),
+        retention_seconds=retention_seconds,
+    )
+    assert after_deadline.progressed is True
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id = ?", (quarantined,)).fetchone()[0]
+            == 0
+        )
+        incident_row = cast(
+            tuple[object, ...] | None,
+            connection.execute(
+                "SELECT status FROM capture_framing_incident WHERE incident_id = ?", (quarantined,)
+            ).fetchone(),
+        )
+        assert incident_row is not None and tuple(incident_row) == ("settled",)
+
+
+def test_unresolved_or_conflicting_framing_quarantine_is_not_expired(tmp_path: Path) -> None:
+    from omi_collector.capture.adapters.quarantine_expiry import sweep_terminal_quarantine
+
+    store = _store(tmp_path)
+    attempt = _attempt(store, count=2)
+    attempt.accept_chunk(100, _record(1))
+    attempt.close()
+    (quarantined,) = store.quarantine_pending("interrupted")
+
+    t0 = 1_000_000_000_000
+    retention_seconds = 72 * 3600.0
+    assert sweep_terminal_quarantine(store.state_db, now_ns=t0, retention_seconds=retention_seconds).progressed is False
+    assert (
+        sweep_terminal_quarantine(
+            store.state_db,
+            now_ns=t0 + int(retention_seconds * 1_000_000_000) + 10,
+            retention_seconds=retention_seconds,
+        ).progressed
+        is False
+    )
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id = ?", (quarantined,)).fetchone()[0]
+            == 1
+        )

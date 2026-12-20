@@ -242,9 +242,9 @@
     },
     {
       "detector": "jscpd",
-      "identity": "18ea912cef86631866fe2ca1baca099b0fda7646403302aecc36258767d35ce7",
+      "identity": "68069c360827095da072a0ff4f6260524ffec8761edb0a9804c7c30db4a73809",
       "count": 1,
-      "reason": "Receiving-record admission validates a nonempty byte range against the READ leg; tail checkpoint admission validates an already committed frontier and residual slot. Shared generation/FSM guards do not make their allowed ranges equal; preserve the two validation contracts. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:1484-1489 ~ src/omi_collector/capture/adapters/internal_audio_store.py:1507-1512."
+      "reason": "Receiving-record admission validates a nonempty byte range against the READ leg; tail checkpoint admission validates the durable frontier (or bound leg limit during observation mode). Shared generation/FSM guards do not make their allowed ranges equal; preserve the two validation contracts. Updated identity after allowing observation commit_tail beyond committed_count."
     },
     {
       "detector": "jscpd",

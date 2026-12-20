@@ -947,7 +947,7 @@ class InternalAudioStore:
         source = self._require_source(_source_id(source_id))
         expected = _uint32(expected_ordinal, "expected ordinal")
         if self._observation_exists(source):
-            _validate_receiving_checkpoint(source, expected, checkpoint.leg_generation)
+            _validate_receiving_checkpoint(source, expected, checkpoint.leg_generation, allow_beyond_committed=True)
             _validate_tail(checkpoint.tail, source, expected)
             if checkpoint.tail is None or checkpoint.tail.complete_high_water != expected:
                 raise InternalAudioStoreError("observation tail checkpoint is invalid")
@@ -1973,7 +1973,9 @@ def _validate_receiving_leg(source: CaptureSource, expected: int, count: int, le
         raise InternalAudioStoreError("drain is outside the bound READ leg")
 
 
-def _validate_receiving_checkpoint(source: CaptureSource, expected: int, leg_generation: int) -> None:
+def _validate_receiving_checkpoint(
+    source: CaptureSource, expected: int, leg_generation: int, *, allow_beyond_committed: bool = False
+) -> None:
     if type(leg_generation) is not int or leg_generation != source.current_leg_generation:
         raise InternalAudioStoreError("drain leg generation is stale")
     decision = transition(_phase(source), Data())
@@ -1984,7 +1986,8 @@ def _validate_receiving_checkpoint(source: CaptureSource, expected: int, leg_gen
     if durable_leg != (active_leg, active_leg):
         raise InternalAudioStoreError("tail is outside the bound READ leg")
     leg_floor = source.current_leg_start - source.sequence_start
-    leg_ceiling = min(source.committed_count, leg_floor + source.current_leg_count - 1)
+    leg_limit = leg_floor + source.current_leg_count - 1
+    leg_ceiling = leg_limit if allow_beyond_committed else min(source.committed_count, leg_limit)
     if not leg_floor <= expected <= leg_ceiling:
         raise InternalAudioStoreError("tail is outside the bound READ leg")
 

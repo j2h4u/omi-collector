@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/j2h4u/omi-collector/compare/v1.2.0...v1.2.1) (2026-12-20)
+
+
+### Fixes
+
+* allow observation commit_tail beyond committed_count within bound leg ([#406](https://github.com/j2h4u/omi-collector/issues/406)) ([55a2016](https://github.com/j2h4u/omi-collector/commit/55a2016b2761335e09c962539c618a1810cf908b))
+
 ## [1.2.0](https://github.com/j2h4u/omi-collector/compare/v1.1.36...v1.2.0) (2026-12-14)
 
 

@@ -869,3 +869,40 @@ def test_incomplete_conflict_does_not_move_verified_conflict_frontier(tmp_path: 
         store.commit_checked_drain(source_id, 0, (good, good, different), DrainCheckpoint(3))
         assert not store.finish_read(source_id, 103, 1332)
     assert active_framing_frontier(db) == 102
+
+
+def test_observation_commit_tail_allows_ordinal_beyond_committed_prefix_within_bound_leg(tmp_path: Path) -> None:
+    db = StateDB(tmp_path / "state.sqlite3")
+    source_id = "a5" * 16
+    good = bytes(444)
+    bad = bytes([255]) * 444
+    partial = b"\x01" * 100
+    with InternalAudioStore(db, chunk_limit=8) as store:
+        store.create_source(source_id, "attempt", 100, 104)
+        store.prepare_leg(source_id, 100, 4)
+        store.record_read_begin(source_id, 100, 4)
+        store.commit_checked_drain(source_id, 0, (good,), DrainCheckpoint(1))
+        # Malformed second record opens capture_observation while committed_count stays at 1.
+        store.commit_checked_drain(source_id, 1, (bad, bad), DrainCheckpoint(1))
+        tail = CaptureTail(
+            leg_generation=1,
+            complete_high_water=3,
+            received_high_water=3 * 444 + len(partial),
+            byte_offset=3 * 444,
+            data=partial,
+        )
+        assert store.commit_tail(source_id, 3, DrainCheckpoint(1, tail=tail)) == 1
+        out_of_leg_tail = CaptureTail(
+            leg_generation=1,
+            complete_high_water=4,
+            received_high_water=4 * 444 + len(partial),
+            byte_offset=4 * 444,
+            data=partial,
+        )
+        with pytest.raises(InternalAudioStoreError, match="tail is outside the bound READ leg"):
+            store.commit_tail(source_id, 4, DrainCheckpoint(1, tail=out_of_leg_tail))
+    with closing(sqlite3.connect(db.path)) as connection:
+        assert connection.execute(
+            "SELECT received_bytes, tail FROM capture_observation WHERE source_id=? AND leg_generation=1",
+            (source_id,),
+        ).fetchone() == (3 * 444 + len(partial), partial)

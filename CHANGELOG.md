@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/j2h4u/omi-collector/compare/v1.2.1...v1.2.2) (2026-12-20)
+
+
+### Maintenance
+
+* adopt grouped gate/check/report Justfile recipes from template ([#408](https://github.com/j2h4u/omi-collector/issues/408)) ([0b78387](https://github.com/j2h4u/omi-collector/commit/0b78387e233c21855712df1bdb96e4fc61402eba))
+
 ## [1.2.1](https://github.com/j2h4u/omi-collector/compare/v1.2.0...v1.2.1) (2026-12-20)
 
 

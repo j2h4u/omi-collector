@@ -36,4 +36,4 @@ jobs:
         run: uv sync --locked
 
       - name: Audit locked dependencies
-        run: just deps-audit
+        run: just gate-deps-vuln

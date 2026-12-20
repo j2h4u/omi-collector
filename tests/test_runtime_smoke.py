@@ -49,7 +49,7 @@ def _calls(log: Path) -> list[list[str]]:
 
 def _run_smoke(bin_dir: Path, **values: str) -> subprocess.CompletedProcess[str]:
     process = subprocess.Popen(
-        ["just", "runtime-smoke"],
+        ["just", "gate-runtime-smoke"],
         env=_environment(bin_dir, **values),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -124,7 +124,7 @@ def test_runtime_smoke_cleans_up_after_term(fake_docker: tuple[Path, Path]) -> N
     bash_env = log.parent / "bash-env"
     bash_env.write_text('printf \'%s\\n\' "$$" > "$RECIPE_PID_FILE"\n', encoding="utf-8")
     process = subprocess.Popen(
-        ["just", "runtime-smoke"],
+        ["just", "gate-runtime-smoke"],
         env=_environment(
             bin_dir,
             BASH_ENV=str(bash_env),

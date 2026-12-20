@@ -479,15 +479,15 @@ def test_release_prs_keep_the_complete_ci_gate() -> None:
     for job in ("quality:", "test:", "deps-audit:", "runtime-smoke:"):
         assert f"  {job}" in _CI_WORKFLOW
     assert "needs: [changes, pr-release-contract, quality, test, deps-audit, runtime-smoke]" in _CI_WORKFLOW
-    assert "run: just crap-check" in _CI_WORKFLOW
-    assert "run: just deps-audit" in _CI_WORKFLOW
-    assert "run: just runtime-smoke" in _CI_WORKFLOW
+    assert "run: just gate-crap" in _CI_WORKFLOW
+    assert "run: just gate-deps-vuln" in _CI_WORKFLOW
+    assert "run: just gate-runtime-smoke" in _CI_WORKFLOW
     assert "  crap:" not in _CI_WORKFLOW
     assert "  docker-build:" not in _CI_WORKFLOW
 
 
 def test_full_crap_gate_uses_parallel_isolated_coverage_collection() -> None:
-    crap_recipe = re.search(r"(?ms)^crap-check:\n(?P<body>.*?)(?=^\S[^\n]*:\s*$)", _JUSTFILE)
+    crap_recipe = re.search(r"(?ms)^gate-crap:\n(?P<body>.*?)(?=^\S[^\n]*:\s*$)", _JUSTFILE)
 
     assert crap_recipe is not None
     body = crap_recipe.group("body")

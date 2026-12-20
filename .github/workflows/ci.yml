@@ -220,7 +220,7 @@ jobs:
         run: uv sync --locked
 
       - name: Static quality gate
-        run: just check
+        run: just gate-static
 
   test:
     needs: changes
@@ -248,7 +248,7 @@ jobs:
         run: uv sync --locked
 
       - name: Full test and CRAP gates
-        run: just crap-check
+        run: just gate-crap
 
   deps-audit:
     needs: changes
@@ -276,7 +276,7 @@ jobs:
         run: uv sync --locked
 
       - name: Audit locked dependencies
-        run: just deps-audit
+        run: just gate-deps-vuln
 
   runtime-smoke:
     needs: changes
@@ -293,7 +293,7 @@ jobs:
           tool: just
 
       - name: Build image and run runtime smoke
-        run: just runtime-smoke
+        run: just gate-runtime-smoke
 
 
   ci:

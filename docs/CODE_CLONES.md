@@ -15,8 +15,8 @@ source scope and checks the findings against `.clone-acceptances.json`.
 The command is local and offline. No model, provider key, or inference service
 runs in CI.
 
-Run `just clone-check` to inspect the ignored `.clone-reports/review.json`.
-Clone detection also runs in blocking `just check`. Review findings by reading
+Run `just gate-clones` to inspect the ignored `.clone-reports/review.json`.
+Clone detection also runs in blocking `just gate-static`. Review findings by reading
 the implementations, callers, and tests. Fix shared behavior when the
 implementations and callers genuinely have the same contract. Keep independent
 responsibilities separate when their behavior, lifecycle, or error handling

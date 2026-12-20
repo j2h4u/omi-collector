@@ -6,73 +6,91 @@ default:
     @just --list
 
 # Compile Python sources for syntax errors.
-compile:
+[group("Gates")]
+gate-compile:
     uv run python -m compileall -q src scripts tests
 
 # Verify uv.lock is synchronized with pyproject.toml.
-lock-check:
+[group("Gates")]
+gate-lock:
     uv lock --check
 
 # Lint with ruff across the whole repo.
-lint:
+[group("Gates")]
+gate-lint:
     uv run ruff check --preview src scripts tests
 
 # Check preview-only complexity/refactor rules explicitly.
-preview-complexity-lint:
+[group("Checks on demand")]
+check-preview-complexity:
     uv run ruff check --preview --select PLR0914,PLR0916,PLR0917 src scripts tests
 
 # Check production code for accidental debug prints.
-print-lint:
+[group("Checks on demand")]
+check-production-prints:
     uv run ruff check --preview --select T20 src/omi_collector
 
 # Check formatting without writing.
-fmt-check:
+[group("Gates")]
+gate-format:
     uv run ruff format --no-preview --check src scripts tests
 
 # Check import-layer architecture contracts.
-import-contracts:
+[group("Gates")]
+gate-import-contracts:
     uv run lint-imports
 
 # Check declared module dependencies; import-contracts owns named architecture bans.
-module-boundaries:
+[group("Gates")]
+gate-module-boundaries:
     uv run tach check
 
 # Validate GitHub Actions workflow syntax and expressions.
-actionlint:
+[group("Gates")]
+gate-workflows:
     uv run actionlint
 
 # Guard obvious supply-chain drift in workflows and container image references.
-supply-chain-pins:
+[group("Gates")]
+gate-supply-chain-pins:
     uv run python scripts/check_supply_chain_pins.py
 
 # Keep inline suppression counts within their initial historical ceilings.
-suppression-budget:
+[group("Gates")]
+gate-suppression-budget:
     uv run python scripts/check_suppression_budget.py
 
 # Extended clone report; accepts --include-tests or explicit semantic/API options.
+[group("Reports")]
 report-clones *args:
     uv run --locked python -m scripts.clone_audit {{args}}
 
 # Write optional design and maintainability reports for production code.
+[group("Reports")]
 report-fitness:
+    @command -v jq >/dev/null || { printf '%s\n' 'report-fitness requires jq.' >&2; exit 1; }
     mkdir -p reports
     rm -f -- reports/fitness-pyscn.tmp.json reports/fitness-smellcheck.tmp.json
     uv run --locked pyscn analyze --select complexity,deadcode,cbo,lcom,deps,communities --min-complexity 0 --min-severity info --min-cbo 0 --json --output - src > reports/fitness-pyscn.tmp.json
     # Ruff already blocks bare or swallowed exceptions and mutable defaults.
     uv run --locked --group fitness smellcheck src --ignore SC602,SC701 --min-severity info --no-cache --fail-on error --format json > reports/fitness-smellcheck.tmp.json
+    @jq -r 'if length == 0 then "Smellcheck: no findings." else group_by([.file, .pattern])[] | "\(.[0].file) · \(.[0].pattern): \(length) finding(s) [\(map(.line) | unique | map(tostring) | join(", "))]" end' reports/fitness-smellcheck.tmp.json
     @printf 'Fitness reports: %s\n' reports/fitness-pyscn.tmp.json reports/fitness-smellcheck.tmp.json
 
 # Run an isolated, opt-in Hoglint experiment.
+[group("Experiments")]
 [positional-arguments]
 experiment-hoglint *args="--help":
     uvx --isolated --python 3.14 --from hoglint==0.3.4 hoglint "$@"
 
 # Scan production Python and scripts for source clones under the reviewed policy.
-clone-check:
+[group("Gates")]
+gate-clones:
     uv run --locked python -m scripts.check_clones
 
 # Audit locked registry dependencies; the exact pinned fork is checked by the source guard.
-deps-audit: supply-chain-pins
+[group("Gates")]
+gate-deps-vuln: gate-supply-chain-pins
     #!/usr/bin/env bash
     set -euo pipefail
     requirements="$(mktemp)"
@@ -84,40 +102,49 @@ deps-audit: supply-chain-pins
     uv run pip-audit -r "$requirements" --strict --no-deps --disable-pip
 
 # Check declared Python dependencies against imports.
-deptry:
+[group("Gates")]
+gate-deps-usage:
     # Production cannot import dev tools; the full-tree pass also checks unused dependencies.
     uv run deptry src --ignore DEP002
     uv run deptry src scripts tests --per-rule-ignores 'DEP004=coverage|radon'
 
 # Run the canonical static type checker on production code.
-typecheck:
+[group("Gates")]
+gate-types:
     uv run basedpyright src/omi_collector scripts
 
 # Type-check tests separately so production and fixture issues stay easy to read.
-typecheck-tests:
+[group("Gates")]
+gate-types-tests:
     uv run basedpyright tests --warnings
 
 # Scan for dead code with vulture.
-dead-code:
+[group("Gates")]
+gate-dead-code:
     uv run vulture
 
 # Build and install the wheel in an isolated environment, then smoke the CLI.
-package-smoke:
+[group("Gates")]
+gate-package-smoke:
     uv run python scripts/check_packaging_smoke.py
 
 # Auto-fix Ruff findings with safe fixes only, then format.
+[group("Operations")]
 fix:
     uv run ruff check --preview --fix src scripts tests
     uv run ruff format --no-preview src scripts tests
 
 # Static quality gate.
-check: fmt-check lint preview-complexity-lint print-lint lock-check typecheck typecheck-tests import-contracts module-boundaries actionlint supply-chain-pins suppression-budget clone-check deptry compile dead-code package-smoke
+[group("Gates")]
+gate-static: gate-format gate-lint check-preview-complexity check-production-prints gate-lock gate-types gate-types-tests gate-import-contracts gate-module-boundaries gate-workflows gate-supply-chain-pins gate-suppression-budget gate-clones gate-deps-usage gate-compile gate-dead-code gate-package-smoke
 
 # Unit tests.
-unit:
+[group("Checks on demand")]
+check-unit:
     chrt --idle 0 nice -n 19 ionice -c 3 timeout --signal=TERM --kill-after=5s 600s uv run pytest -q -n auto -m "not slow"
 
 # Create or resume the one frozen, durable full-project audit job.
+[group("Checks on demand")]
 [positional-arguments]
 mutation mode='resume' *launch_args:
     #!/usr/bin/env bash
@@ -131,6 +158,7 @@ mutation mode='resume' *launch_args:
     chrt --idle 0 ionice -c 3 nice -n 19 uv run --frozen --no-sync python -m scripts.mutation_campaign launch --mode "$mode" "$@"
 
 # Private child recipe; the job owner controls its lifetime and environment.
+[private]
 mutation-internal mode='resume':
     #!/usr/bin/env bash
     set -uo pipefail
@@ -172,33 +200,41 @@ mutation-internal mode='resume':
     exit "$status"
 
 # Launch the full audit in a dedicated, controllable user scope.
+[group("Operations")]
 mutation-start:
     just mutation resume
 
 # Launch a fresh audit in its dedicated user scope, preserving prior jobs.
+[group("Operations")]
 mutation-fresh-start:
     just mutation fresh
 
 # Checkpoint-stop, resume, or inspect the sole managed mutation job.
+[group("Operations")]
 mutation-pause:
     uv run --frozen --no-sync python -m scripts.mutation_scope pause
 
+[group("Operations")]
 mutation-resume:
     uv run --frozen --no-sync python -m scripts.mutation_scope resume
 
+[group("Operations")]
 mutation-status:
     uv run --frozen --no-sync python -m scripts.mutation_scope status
 
 # Test coverage report.
-coverage:
+[group("Reports")]
+report-coverage:
     chrt --idle 0 nice -n 19 ionice -c 3 timeout --signal=TERM --kill-after=5s 600s uv run pytest -n auto --cov=src/omi_collector --cov-report=term-missing
 
 # Human CRAP report over the full suite.
-crap:
+[group("Reports")]
+report-crap:
     chrt --idle 0 nice -n 19 ionice -c 3 timeout --signal=TERM --kill-after=5s 600s uv run pytest -n auto --cov=src/omi_collector --cov-report=term-missing --crap --crap-threshold=30 --crap-top-n=30
 
 # Hard CRAP gate: every function must stay at or below CRAP 30.
-crap-check:
+[group("Gates")]
+gate-crap:
     coverage_dir="$(mktemp -d /tmp/omi-collector-crap.XXXXXX)" || exit 1; \
     coverage_file="$coverage_dir/coverage.json"; \
     coverage_data_file="$coverage_dir/.coverage"; \
@@ -208,20 +244,24 @@ crap-check:
     chrt --idle 0 nice -n 19 ionice -c 3 uv run python -m scripts.crap_gate --coverage "$coverage_file" --src src/omi_collector --threshold 30
 
 # Validate the collector package image and Compose file without running a service.
-docker-check:
+[group("Gates")]
+gate-docker-config:
     timeout --signal=TERM --kill-after=5s 30s docker compose config --quiet
     timeout --signal=TERM --kill-after=5s 120s docker build --check .
 
 # Build the collector package image.
-docker-build: docker-check
+[group("Operations")]
+docker-build: gate-docker-config
     docker build --build-arg "SOURCE_REVISION=$(git rev-parse --verify 'HEAD^{commit}')" -t omi-collector:local .
 
 # Recreate the local Docker service.
+[group("Operations")]
 docker-up:
     OMI_COLLECTOR_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')" docker compose up -d --force-recreate --remove-orphans --wait --wait-timeout 90
 
 # CI-safe runtime smoke: build, start, wait for health, exercise the installed CLI, and clean up.
-runtime-smoke: docker-build
+[group("Gates")]
+gate-runtime-smoke: docker-build
     #!/usr/bin/env bash
     set -euo pipefail
     export OMI_COLLECTOR_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')"
@@ -257,10 +297,12 @@ runtime-smoke: docker-build
     fi
 
 # Full local gate: static checks, full-suite CRAP, locked dependency audit, and Docker runtime smoke.
-verify: check crap-check deps-audit runtime-smoke
+[group("Gates")]
+gate-full: gate-static gate-crap gate-deps-vuln gate-runtime-smoke
 
 # Everything the PR and release metadata owe release-please before CI has to say no.
-release-check title="" body="":
+[group("Checks on demand")]
+check-release-metadata title="" body="":
     #!/usr/bin/env bash
     set -euo pipefail
     base="$(git merge-base origin/main HEAD)"

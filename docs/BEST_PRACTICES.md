@@ -9,30 +9,32 @@ outside its boundary.
 
 Use `uv` and keep `uv.lock` synchronized. The required gates are:
 
-- `just check` — static, type, import, dependency, workflow, suppression-budget,
+- `just gate-static` — static, type, import, dependency, workflow, suppression-budget,
   compile, dead-code, and packaging checks;
-- `just import-contracts` — named architectural prohibitions through import-linter;
-- `just module-boundaries` — declared module dependencies and unused permissions
-  through Tach; both architecture checks are included in `just check`;
-- `just crap-check` — the full pytest suite, including slow tests, and the
+- `just gate-import-contracts` — named architectural prohibitions through import-linter;
+- `just gate-module-boundaries` — declared module dependencies and unused permissions
+  through Tach; both architecture checks are included in `just gate-static`;
+- `just gate-crap` — the full pytest suite, including slow tests, and the
   authoritative radon-backed CRAP threshold for every function;
-- `just deps-audit` — a strict vulnerability audit of the locked registry
+- `just gate-deps-vuln` — a strict vulnerability audit of the locked registry
   dependencies;
-- `just unit` — fast behavior checks without slow tests for local iteration;
+- `just check-unit` — fast behavior checks without slow tests for local iteration;
 - `just docker-build` — Dockerfile, Compose, and image validation for focused
   checks;
-- `just runtime-smoke` — a bounded installed-CLI container smoke that includes
+- `just gate-runtime-smoke` — a bounded installed-CLI container smoke that includes
   Dockerfile and Compose validation and builds its image;
-- `just verify` — the full local contract: `check`, `crap-check`,
-  `deps-audit`, and `runtime-smoke`.
+- `just gate-full` — the full local contract: `gate-static`, `gate-crap`,
+  `gate-deps-vuln`, and `gate-runtime-smoke`.
+- `just report-fitness` — optional design and maintainability reports (`pyscn`
+  and `jq`-grouped `smellcheck`).
 
 Do not weaken or locally suppress a gate. Use targeted checks while iterating.
 Keep Tach's pytest plugin disabled: architecture checks run explicitly and must
 not change test selection. Use plain `tach check`; Tach 0.35.3 skips its unused
 dependency check with JSON output. These module checks do not establish semantic
 layers within functions or the correctness of transactions and cancellation.
-Before a local candidate install, `just verify` must pass. Do not rerun `unit`
-or `docker-build` as separate gates after `crap-check` and `runtime-smoke` have
+Before a local candidate install, `just gate-full` must pass. Do not rerun `check-unit`
+or `docker-build` as separate gates after `gate-crap` and `gate-runtime-smoke` have
 already covered them. Reuse retained results only when their relevant inputs
 are byte-identical and targeted checks cover an isolated later change. Freeze
 and commit the exact candidate. A reviewed transactional entry
@@ -61,7 +63,7 @@ code path rather than using workflow-level `paths-ignore`. Checkouts that do
 not need authenticated Git operations disable persisted credentials.
 
 Use [Code Clone Review](CODE_CLONES.md) for the collector-owned clone scope,
-tool settings, and semantic/API review. `just check` runs clone detection as a
+tool settings, and semantic/API review. `just gate-static` runs clone detection as a
 blocking gate. Every accepted finding has its own disposition tied to its
 detector and content-derived pair identity; new or changed findings require
 review.
@@ -69,13 +71,13 @@ review.
 Unit, coverage, and CRAP pytest commands yield to foreground work with the
 Linux idle CPU scheduler, nice 19, and idle I/O priority. Coverage and CRAP
 recipes use pytest-xdist with automatic workers; their count can be limited
-with `PYTEST_XDIST_AUTO_NUM_WORKERS`. The canonical `just unit` command is
+with `PYTEST_XDIST_AUTO_NUM_WORKERS`. The canonical `just check-unit` command is
 bounded to 600 seconds and runs without slow tests, with the same optional
 worker cap. Keep the tests and assertions intact.
 
 ## Dependency Auditing
 
-Run `just deps-audit` locally and in CI before claiming dependency readiness.
+Run `just gate-deps-vuln` locally and in CI before claiming dependency readiness.
 It exports the locked dependency groups to a temporary requirements file and
 runs strict `pip-audit`; the temporary file is removed on exit. The recipe
 depends on `supply-chain-pins`, which restricts the one reviewed VCS dependency
@@ -187,7 +189,7 @@ against the fresh native JSON report. Missing or malformed report metadata,
 identity changes, nonzero exits, duplicate/missing/foreign IDs, and unresolved
 errors or timeouts cannot certify a clean audit. Status 137 is fail-stopped and
 is never retried automatically. There is no mutation score gate, and mutation
-testing remains separate from `just verify`.
+testing remains separate from `just gate-full`.
 
 The audit runs from one detached snapshot with a per-job frozen uv environment
 and cache under `/srv/omi-collector-mutation-audit/jobs`. Its control socket is

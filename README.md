@@ -443,7 +443,7 @@ failure, cancellation, or recovery. See the
 The release gate is:
 
 ```bash
-just verify
+just gate-full
 ```
 
 It runs static and architecture checks, the complete behavioral test suite,
@@ -451,13 +451,14 @@ the CRAP complexity gate, the historical suppression-count ceilings, a strict
 audit of locked registry dependencies, packaging validation, and a Docker runtime
 smoke that includes the image build. The pinned Git fork is source-checked by
 repository and commit but is outside PyPI advisory coverage. Coverage is used
-only as CRAP input; there is no standalone coverage threshold. Use `just unit`
+only as CRAP input; there is no standalone coverage threshold. Use `just check-unit`
 for targeted fast iteration, not as an extra full-verification run.
 
-The production clone scan runs in blocking `just check`. Every accepted finding
+The production clone scan runs in blocking `just gate-static`. Every accepted finding
 has an individual disposition tied to its detector and content-derived pair
 identity; new or changed findings need review. See
-[Code Clone Review](docs/CODE_CLONES.md).
+[Code Clone Review](docs/CODE_CLONES.md). Optional design/maintainability reports
+are available via `just report-fitness` (requires `jq`).
 
 ## Releases
 

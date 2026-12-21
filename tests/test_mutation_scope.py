@@ -342,20 +342,27 @@ def test_owner_control_read_deadline_is_absolute_during_slow_drip(
     client.connect(str(server.socket_path))
     client.sendall(b'{"token":')
 
-    def drip() -> None:
-        threading.Event().wait(0.2)
-        with suppress(OSError):
-            client.sendall(b'"test-run-token",')
-        threading.Event().wait(0.2)
-        with suppress(OSError):
-            client.sendall(b'"action":"pause"}\n')
+    answered = threading.Event()
 
-    dripper = threading.Thread(target=drip)
+    def drip() -> None:
+        request = b'{"token":"test-run-token","action":"pause"}\n'
+        offset = len(b'{"token":')
+        while not answered.is_set():
+            with suppress(OSError):
+                client.sendall(request[offset : offset + 2])
+            offset += 2
+            threading.Event().wait(0.05)
+
+    dripper = threading.Thread(target=drip, daemon=True)
     dripper.start()
-    response = client.recv(mutation_scope.MAX_CONTROL_BYTES)
-    dripper.join(timeout=2)
+    try:
+        response = client.recv(mutation_scope.MAX_CONTROL_BYTES)
+    finally:
+        answered.set()
+        dripper.join(timeout=2)
 
     assert b'"ok": false' in response
+    assert b"control request read timed out" in response
     assert pause_calls == []
     client.close()
 

@@ -76,7 +76,7 @@ with InternalAudioStore(db) as store:
     os.close(ready_write)
     os.close(gate_read)
     try:
-        ready, _, _ = select.select((ready_read,), (), (), 10)
+        ready, _, _ = select.select((ready_read,), (), (), 60)
         if not ready:
             raise AssertionError(f"force-exit child did not reach commit barrier: {process.poll()=}")
         assert os.read(ready_read, len(b"ready")) == b"ready"

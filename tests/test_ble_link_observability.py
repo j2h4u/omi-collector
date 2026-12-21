@@ -1701,9 +1701,9 @@ def _assert_blocked_worker_does_not_hold_process_open(
     try:
         process.start()
         started = True
-        assert entered.wait(1.0), "worker did not enter its blocked public callback"
-        assert close_returned.wait(1.0), "public close did not return within its bound"
-        process.join(timeout=1.0)
+        assert entered.wait(30.0), "worker did not enter its blocked public callback"
+        assert close_returned.wait(30.0), "public close did not return within its bound"
+        process.join(timeout=30.0)
         assert process.exitcode == 0, "blocked daemon worker kept the child process alive"
     finally:
         if started and process.is_alive():

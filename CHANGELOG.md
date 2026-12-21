@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.7](https://github.com/j2h4u/omi-collector/compare/v1.2.6...v1.2.7) (2026-12-21)
+
+
+### Refactoring
+
+* remove private cross-module imports ([#418](https://github.com/j2h4u/omi-collector/issues/418)) ([78018bb](https://github.com/j2h4u/omi-collector/commit/78018bb8ba84f96ecc2164447b00f25ff89e249c))
+
 ## [1.2.6](https://github.com/j2h4u/omi-collector/compare/v1.2.5...v1.2.6) (2026-12-21)
 
 

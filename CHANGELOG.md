@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.4](https://github.com/j2h4u/omi-collector/compare/v1.2.3...v1.2.4) (2026-12-21)
+
+
+### Maintenance
+
+* **deps:** bump the github-actions group with 4 updates ([#411](https://github.com/j2h4u/omi-collector/issues/411)) ([11d84bf](https://github.com/j2h4u/omi-collector/commit/11d84bf48cb71daa75b6a84709183558f03e81c4))
+
 ## [1.2.3](https://github.com/j2h4u/omi-collector/compare/v1.2.2...v1.2.3) (2026-12-21)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.6](https://github.com/j2h4u/omi-collector/compare/v1.2.5...v1.2.6) (2026-12-21)
+
+
+### Performance
+
+* **qa:** switch default coverage engine to sysmon ([#416](https://github.com/j2h4u/omi-collector/issues/416)) ([f9e450e](https://github.com/j2h4u/omi-collector/commit/f9e450e3463afbed04d554ce08ebf6d0309a6047))
+
 ## [1.2.5](https://github.com/j2h4u/omi-collector/compare/v1.2.4...v1.2.5) (2026-12-21)
 
 

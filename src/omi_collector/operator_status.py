@@ -430,6 +430,45 @@ def _read_dated_runtime_status(
     return runtime, custody.holds, audio_integrity, ble_scan_incident, generated
 
 
+def _resolve_runtime_state(current: dict[str, object], identity: OperationalIdentity) -> tuple[object, bool]:
+    """Return the effective runtime state and whether a transfer belongs to this invocation."""
+    state = current.get("status", "unknown")
+    active = (
+        state == "progress"
+        and identity.invocation_id is not None
+        and current.get("invocation_id") == identity.invocation_id
+    )
+    if state == "progress" and not active:
+        state = "unknown"
+    return ("transferring" if active else state), active
+
+
+def _project_link_view(
+    projection: dict[str, object], now: datetime, identity: OperationalIdentity
+) -> tuple[dict[str, object] | None, dict[object, object] | None, dict[str, object]]:
+    """Project link observation details scoped to the active invocation."""
+    raw_link = projection.get("ble_link_status")
+    link = raw_link if _is_dict(raw_link) else {}
+    if identity.invocation_id is not None and link.get("invocation_id") != identity.invocation_id:
+        link = {}
+    raw_history = link.get("last_observed_phy")
+    history = dict(raw_history) if _is_dict(raw_history) else None
+    observed_at = history.get("observed_at") if history is not None else None
+    if history is not None and isinstance(observed_at, str):
+        history["age_seconds"] = max(0, int((now - datetime.fromisoformat(observed_at)).total_seconds()))
+    link_state = link.get("state")
+    if identity.invocation_id is None or not isinstance(link_state, str):
+        link_state = "unknown"
+    observation_state: dict[str, object] = {
+        "state": {"connected": "pending", "disconnected": "not_connected"}.get(link_state, link_state),
+        "observed_at": link.get("state_at") if identity.invocation_id is not None else None,
+        "reason": link.get("reason") if identity.invocation_id is not None else None,
+    }
+    if identity.invocation_id is not None and link.get("disconnect_reason_name") is not None:
+        observation_state["disconnect_reason_name"] = link["disconnect_reason_name"]
+    return _last_link_observation(link, now), history, observation_state
+
+
 def _project_runtime_status(
     projection: dict[str, object], now: datetime, operational_status: dict[str, str], identity: OperationalIdentity
 ) -> dict[str, object]:
@@ -441,52 +480,24 @@ def _project_runtime_status(
     current = latest[1] if latest else {}
     observed = observation[1] if observation else {}
     battery = battery_observation[1] if battery_observation else {}
-    rssi = projection.get("connection_rssi_dbm")
     rssi_at = projection.get("connection_rssi_observed_at")
-    state = current.get("status", "unknown")
-    link = projection.get("ble_link_status")
-    link = link if _is_dict(link) else {}
-    if identity.invocation_id is not None and link.get("invocation_id") != identity.invocation_id:
-        link = {}
-    history = link.get("last_observed_phy")
-    history = dict(history) if _is_dict(history) else None
-    observed_at = history.get("observed_at") if history is not None else None
-    if history is not None and isinstance(observed_at, str):
-        history["age_seconds"] = max(0, int((now - datetime.fromisoformat(observed_at)).total_seconds()))
-    link_state = link.get("state")
-    if identity.invocation_id is None or not isinstance(link_state, str):
-        link_state = "unknown"
-    active = (
-        state == "progress"
-        and identity.invocation_id is not None
-        and current.get("invocation_id") == identity.invocation_id
-    )
-    if state == "progress" and not active:
-        state = "unknown"
+    state, active = _resolve_runtime_state(current, identity)
+    last_link, history, link_state = _project_link_view(projection, now, identity)
     return {
         "attention_reasons": sorted(
-            _OPERATIONAL_ATTENTION[name] for name, state in operational_status.items() if state == "blocked"
+            _OPERATIONAL_ATTENTION[name] for name, status in operational_status.items() if status == "blocked"
         ),
         "battery_percent": battery.get("battery_percent"),
         "battery_observed_at": _iso(battery_observation[0]) if battery_observation else None,
-        "connection_rssi_dbm": rssi,
+        "connection_rssi_dbm": projection.get("connection_rssi_dbm"),
         "connection_rssi_observed_at": _iso(datetime.fromisoformat(rssi_at)) if isinstance(rssi_at, str) else None,
         "firmware": observed.get("firmware"),
         "last_error": _runtime_error(error),
-        "last_link_observation": _last_link_observation(link, now),
+        "last_link_observation": last_link,
         "last_observed_phy": history,
-        "link_observation_state": {
-            "state": {"connected": "pending", "disconnected": "not_connected"}.get(link_state, link_state),
-            "observed_at": link.get("state_at") if identity.invocation_id is not None else None,
-            "reason": link.get("reason") if identity.invocation_id is not None else None,
-            **(
-                {"disconnect_reason_name": link["disconnect_reason_name"]}
-                if identity.invocation_id is not None and link.get("disconnect_reason_name") is not None
-                else {}
-            ),
-        },
+        "link_observation_state": link_state,
         "operational_status": operational_status,
-        "state": "transferring" if active else state,
+        "state": state,
         "updated_at": _iso(latest[0]) if latest else None,
         "updated_age_seconds": max(0, int((now - latest[0]).total_seconds())) if latest else None,
         "transfer": project_active_transfer(current) if active else None,

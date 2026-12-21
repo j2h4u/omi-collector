@@ -17,13 +17,29 @@ from __future__ import annotations
 import sys
 from contextlib import AbstractContextManager
 from threading import get_ident
+from typing import Protocol
 
 from ..domain.ring_protocol import RECORD_SIZE, DoneNotification, ReadBeginNotification
 from .attempts import DurableSqliteSeal, SqliteStagedAttempt
 from .ready_bundles import ReadyOutcome
 from .staging_contract import AttemptDescriptor, DurablePrefix
 from .staging_filesystem import DeviceLock
-from .staging_store import StagingStore
+
+
+class _WakeableDrain(Protocol):
+    def wake(self) -> None: ...
+
+
+class _StagingWriterStore(Protocol):
+    @property
+    def public_drain(self) -> _WakeableDrain: ...
+    def device_lock(self, *, operation: str) -> AbstractContextManager[DeviceLock]: ...
+    def resume_streaming_attempt(self, lease: DeviceLock) -> SqliteStagedAttempt | None: ...
+    def prepare_streaming_attempt(self, start_sequence: int, packet_count: int) -> SqliteStagedAttempt: ...
+    def publication_input_changed(self) -> bool: ...
+    def publish_ready(self, held_lease: DeviceLock | None = None) -> ReadyOutcome: ...
+    def quarantine_attempt_source(self, attempt_id: str) -> str: ...
+    def terminalize_prefix_attempt_held(self, attempt_id: str, lease: DeviceLock) -> None: ...
 
 
 class StagingWriterError(RuntimeError):
@@ -49,7 +65,7 @@ class StagingWriter:
 
     def __init__(
         self,
-        store: StagingStore,
+        store: _StagingWriterStore,
         start_sequence: int,
         packet_count: int,
     ) -> None:

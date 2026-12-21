@@ -176,6 +176,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "1170e01d3d67bfa2965900abf2db860a04b2900ca343e7b645fae06f9396d077",
+      "count": 1,
+      "reason": "Structural protocol declarations in ports.py describe different durable prefix and seal capabilities; repeated @property lines are interface contracts with no duplicated execution. Reviewed pair: src/omi_collector/capture/application/ports.py:40-52 ~ src/omi_collector/capture/application/ports.py:75-88."
+    },
+    {
+      "detector": "jscpd",
       "identity": "139744ed34fcbe84c0a2589080852c4c16cad71ad111981bea06949e745916a4",
       "count": 1,
       "reason": "Initial prepare-leg may create an unprepared attempt; recovery requires an existing prepared attempt and persists recovery intent. Both reset the same local leg counters after different durable operations; preserve these driver lifecycle boundaries. Reviewed pair: src/omi_collector/capture/adapters/staging_writer.py:118-129 ~ src/omi_collector/capture/adapters/staging_writer.py:131-142."
@@ -239,12 +245,6 @@
       "identity": "18ea8a0ca5189aabc3110cd3cdf873d4e062341ccf6e8b4e6f43caa198449eeb",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "68069c360827095da072a0ff4f6260524ffec8761edb0a9804c7c30db4a73809",
-      "count": 1,
-      "reason": "Receiving-record admission validates a nonempty byte range against the READ leg; tail checkpoint admission validates the durable frontier (or bound leg limit during observation mode). Shared generation/FSM guards do not make their allowed ranges equal; preserve the two validation contracts. Updated identity after allowing observation commit_tail beyond committed_count."
     },
     {
       "detector": "jscpd",
@@ -680,6 +680,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "68069c360827095da072a0ff4f6260524ffec8761edb0a9804c7c30db4a73809",
+      "count": 1,
+      "reason": "Receiving-record admission validates a nonempty byte range against the READ leg; tail checkpoint admission validates the durable frontier (or bound leg limit during observation mode). Shared generation/FSM guards do not make their allowed ranges equal; preserve the two validation contracts. Updated identity after allowing observation commit_tail beyond committed_count."
+    },
+    {
+      "detector": "jscpd",
       "identity": "689ad256b641d99c377656ea1d16396f4bdea8b7afc385dd75a36310aff1cc50",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
@@ -791,12 +797,6 @@
       "identity": "7f466a261a7fce61634686d56e1ad559ee343fccb6419abe14a89c709a99d838",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/debug_logging.py:183-211 ~ src/omi_collector/capture/adapters/quality_metrics.py:38-66."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "7f9936ecb61e6c1bc46c958e4ca0e20ec3022d8ecce12939f487aacee96aa487",
-      "count": 1,
-      "reason": "DurableSealShape represents complete custody before device advance; QuarantineAdmissionShape represents a quarantined source. The shared source/range fields do not imply the same lifecycle authority. Reviewed pair: src/omi_collector/capture/application/ports.py:72-85 ~ src/omi_collector/capture/application/ports.py:89-102."
     },
     {
       "detector": "jscpd",
@@ -980,6 +980,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "a05bdc5c6d7fbd633ab79e8238ce29cf4e9d51522a2bbf3bb656455c92b72ce5",
+      "count": 2,
+      "reason": "ClockObservationView is a read-only Protocol breaking the clock_segments/legacy_clock_import cycle; repeated @property tokens match unrelated durable seal and quarantine shape Protocols in ports.py with no duplicated execution. Reviewed pairs: clock_segments.py:22-29 ~ ports.py:72-82 and 89-99."
+    },
+    {
+      "detector": "jscpd",
       "identity": "a1539f5a3b2ef58a25382fa37f0babe58084b0f91516bf5e8b01189fd8206e7a",
       "count": 1,
       "reason": "The windows overlap the single writer-command dispatcher. Shared data draining is already _drain_data; checkpoint, interrupt and seal intentionally call different target effects. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer.py:695-701 ~ src/omi_collector/capture/adapters/attempt_writer.py:698-704."
@@ -1130,6 +1136,18 @@
     },
     {
       "detector": "jscpd",
+      "identity": "b4734a5390de7f7215110f56cb22d7888d770f53ce771aa17071caf710de65a5",
+      "count": 1,
+      "reason": "ClockObservationView is a read-only Protocol breaking the clock_segments/legacy_clock_import cycle; repeated @property tokens match DurablePrefixShape in ports.py with no duplicated execution. Reviewed pair: clock_segments.py:23-31 ~ ports.py:41-53."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b50ccd81ba711c5d9ce09b61141380109178f428441fb57986e613a394322c0a",
+      "count": 1,
+      "reason": "ClockObservationView is a read-only Protocol breaking the clock_segments/legacy_clock_import cycle; repeated @property tokens match an unrelated Protocol in ports.py with no duplicated execution. Reviewed pair: clock_segments.py:20-27 ~ ports.py:223-233."
+    },
+    {
+      "detector": "jscpd",
       "identity": "b5fa3515c638320c728d4df32dc9f2e54d9c6e77f82bc40c21c4d2054b061505",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -1169,12 +1187,6 @@
       "identity": "c0b81725b9a2d425c108e69519fb6ede4152230d4493a0f0acaaaa05ef76c4f9",
       "count": 1,
       "reason": "Explicit state/event/directive declarations and enum members represent different writer, presence, visit, batch, source-audio and quarantine automata. Type identity and enum values are the dispatch contract; shape reuse must not merge these state spaces. Reviewed pair: src/omi_collector/capture/application/batch_machine.py:54-72 ~ src/omi_collector/capture/domain/internal_audio_machine.py:11-30."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "c19c3cfae49fc5639695e3a9e5312189f0b3e153a2e1cd5d90eb83dd52db2b8a",
-      "count": 1,
-      "reason": "DurablePrefixShape exposes current capture progress; QuarantineAdmissionShape describes an admitted quarantine source and lifecycle. Their overlapping range fields carry different authority. Reviewed pair: src/omi_collector/capture/application/ports.py:41-53 ~ src/omi_collector/capture/application/ports.py:93-105."
     },
     {
       "detector": "jscpd",
@@ -1295,12 +1307,6 @@
       "identity": "d3619db04360057f3b8d76789f1e1fc4358ab3a144b239ab3ef304353199fdba",
       "count": 1,
       "reason": "Teardown and checkpoint phases forbid different retry outcomes and complete different effects. Identical terminal error/cancellation shapes do not make their phase contracts interchangeable. Reviewed pair: src/omi_collector/capture/application/session_machine.py:222-231 ~ src/omi_collector/capture/application/session_machine.py:236-245."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "d38d1fe0b9dfac37404077566cd99bdcb124ec24ccbd9a57b6c01599c6058c2e",
-      "count": 1,
-      "reason": "Structural protocol declarations describe different descriptor, prefix, seal and asynchronous writer capabilities. Repeated properties are interface contracts and contain no duplicated execution. Reviewed pair: src/omi_collector/capture/application/ports.py:40-50 ~ src/omi_collector/capture/application/ports.py:69-79."
     },
     {
       "detector": "jscpd",
@@ -1523,6 +1529,12 @@
       "identity": "f34c2d2bc5afc4ed0e513fa9369fa246f2299002356711a6f7fd9ee4d261d12c",
       "count": 1,
       "reason": "Campaign receipt loading accepts an absent receipt and validates its JSON-object identity; native report loading first enforces per-attempt freshness/mtime and uses native-report diagnostics. The remaining common JSON-object guard is local to different evidence contracts. The actual duplicate campaign receipt implementation has been removed. Reviewed pair: scripts/mutation_campaign.py:1510-1516 ~ scripts/mutation_campaign.py:379-385."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "f815c0e15a8a3fa539151f9f30eda67d3672d8decbb68fb73f10a492e40093fe",
+      "count": 1,
+      "reason": "ClockObservationView declares distinct read-only observation properties in a Protocol to break the clock_segments/legacy_clock_import cycle; overlapping @property lines contain no duplicated execution. Reviewed pair: clock_segments.py:21-29 ~ clock_segments.py:25-33."
     },
     {
       "detector": "jscpd",
@@ -2012,6 +2024,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "689ef2bae3a499d4c4374936b48362663c272d658e8dac343817b35969ae83bd",
+      "count": 1,
+      "reason": "Confirmed membership requires matching observation identity and supplies an explicitly bounded membership interval; approximate observation accepts caller bounds and marks lower confidence. Preserve their distinct evidence/calibration policies and constructors. Reviewed pair: src/omi_collector/capture/adapters/clock_segments.py:73-87 ~ src/omi_collector/capture/adapters/clock_segments.py:90-104."
+    },
+    {
+      "detector": "pyscn",
       "identity": "68c3598bb8b6765d6baceff6f69b15c168cbcd7b7b708f45f883d93559e0b881",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
@@ -2345,12 +2363,6 @@
       "identity": "ba259da3ba9f2bed2c3237cdbd78979fe9c190ae48c9a74b64b9c4623766c0c1",
       "count": 1,
       "reason": "Physical continuation evidence and live transfer progress are separate immutable data records with unrelated consumers and fields. Reviewed pair: src/omi_collector/capture/adapters/physical_continuation.py:18-25 ~ src/omi_collector/capture/application/collector.py:158-165."
-    },
-    {
-      "detector": "pyscn",
-      "identity": "bbc27004dfe04fe477080fa58a5805b07a96e528dec794b83f38fb1e7c02c750",
-      "count": 1,
-      "reason": "Confirmed membership requires matching observation identity and supplies an explicitly bounded membership interval; approximate observation accepts caller bounds and marks lower confidence. Preserve their distinct evidence/calibration policies and constructors. Reviewed pair: src/omi_collector/capture/adapters/clock_segments.py:47-59 ~ src/omi_collector/capture/adapters/clock_segments.py:62-76."
     },
     {
       "detector": "pyscn",

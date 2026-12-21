@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.9](https://github.com/j2h4u/omi-collector/compare/v1.2.8...v1.2.9) (2026-12-21)
+
+
+### Tests
+
+* wait for blocked finalizer callback before child exit ([530eb5d](https://github.com/j2h4u/omi-collector/commit/530eb5d71ef0586691bebc68bb4bb4af88184461))
+
 ## [1.2.8](https://github.com/j2h4u/omi-collector/compare/v1.2.7...v1.2.8) (2026-12-21)
 
 

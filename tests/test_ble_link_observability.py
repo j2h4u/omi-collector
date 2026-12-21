@@ -1684,6 +1684,8 @@ def _blocked_finalizer_child(
 
     async def scenario() -> None:
         await observer.close()
+        if not entered.wait(30.0):
+            raise RuntimeError("terminal callback did not signal entry within 30 seconds")
         close_returned.set()
 
     asyncio.run(scenario())

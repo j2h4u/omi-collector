@@ -72,6 +72,7 @@ from .staging_filesystem import (
     StagingPaths,
     _never_defer,
 )
+from .staging_writer import StagingWriter
 from .utc_projection import refresh_utc_projection
 
 _PUBLICATION_ERROR_PATH_LIMIT = 256
@@ -869,8 +870,6 @@ class StagingStore:
 
     def make_staging_writer(self, start: int, count: int) -> StagingWriterTargetPort:
         """Construct the sole writer target without exposing this concrete store to runtime composition."""
-        from .staging_writer import StagingWriter
-
         return StagingWriter(self, start, count)
 
     def open_attempt(self, attempt_id: str) -> SqliteAttemptInspection:

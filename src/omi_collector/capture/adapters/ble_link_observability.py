@@ -299,24 +299,27 @@ class BleLinkObserver:
                 selector.register(wakeup, selectors.EVENT_READ, "shutdown")
                 while not self._stop.is_set():
                     for key, _ in selector.select():
-                        if cast(str, key.data) == "shutdown":
-                            with suppress(BlockingIOError):
-                                wakeup.recv(64)
-                            if self._stop.is_set():
-                                return
-                            continue
-                        if not self._read_hci_packets(sock):
-                            if not self._stop.is_set():
-                                self._diagnostic_failure(
-                                    "ble_link_observer_receive_failed",
-                                    EOFError("HCI observer socket closed unexpectedly"),
-                                )
-                                # Keep already received packets ordered ahead of the terminal marker.
-                                self._queue.put(None)
+                        if not self._handle_selector_event(cast(str, key.data), sock, wakeup):
                             return
         except OSError as error:
             if not self._stop.is_set():
                 self._diagnostic_failure("ble_link_observer_receive_failed", error)
+
+    def _handle_selector_event(self, event_kind: str, sock: HciSocket, wakeup: socket.socket) -> bool:
+        if event_kind == "shutdown":
+            with suppress(BlockingIOError):
+                wakeup.recv(64)
+            return not self._stop.is_set()
+        if not self._read_hci_packets(sock):
+            if not self._stop.is_set():
+                self._diagnostic_failure(
+                    "ble_link_observer_receive_failed",
+                    EOFError("HCI observer socket closed unexpectedly"),
+                )
+                # Keep already received packets ordered ahead of the terminal marker.
+                self._queue.put(None)
+            return False
+        return True
 
     def _read_hci_packets(self, sock: HciSocket) -> bool:
         while not self._stop.is_set():

@@ -49,7 +49,7 @@ from .ordered_custody_queries import empty_custody_is_proven, historical_rows, o
 from .ordered_full_replay import completed_ordered_replays
 from .ordered_payloads import _latest_numbered_predecessor, ordered_physical_predecessor, published_ordered_sources
 from .ordered_retirement import ordered_successor
-from .physical_continuation import completed_physical_originals, find_physical_continuation
+from .physical_continuation import PhysicalContinuation, completed_physical_originals, find_physical_continuation
 from .ready_custody import (
     ReadyBundleResult,
     ReadyCustodyCache,
@@ -446,17 +446,8 @@ def _verified_audio_intervals(connection: sqlite3.Connection, source_ids: frozen
     return intervals
 
 
-def historical_proven_frontier(connection: sqlite3.Connection, frontier: int, source_ids: frozenset[str]) -> int:
-    """Compute the maximum proven frontier given historical custody and verified intervals."""
-    rows = _sql_all(
-        connection.execute(
-            "SELECT source.source_id,source.sequence_start,source.sequence_limit,source.committed_count,"
-            "source.certified_prefix_count,custody.prior_lifecycle,custody.disposition "
-            "FROM capture_historical_custody custody JOIN capture_source source ON source.source_id=custody.source_id "
-            "WHERE custody.disposition IN ('pending','admitted') ORDER BY source.sequence_start"
-        )
-    )
-    completed = (
+def _completed_historical_sources(connection: sqlite3.Connection) -> frozenset[str]:
+    return (
         completed_physical_originals(connection)
         | published_ordered_sources(connection)
         | completed_ordered_replays(connection)
@@ -466,9 +457,23 @@ def historical_proven_frontier(connection: sqlite3.Connection, frontier: int, so
             if row.committed_count == 0 and empty_custody_is_proven(connection, row)
         )
     )
-    permit = find_physical_continuation(connection, source_ids)
-    if permit is not None:
-        frontier = min(frontier, permit.repeat_end)
+
+
+def _collect_historical_custody_bounds(
+    connection: sqlite3.Connection,
+    source_ids: frozenset[str],
+    completed: frozenset[str],
+    permit: PhysicalContinuation | None,
+    frontier: int,
+) -> tuple[int, list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    rows = _sql_all(
+        connection.execute(
+            "SELECT source.source_id,source.sequence_start,source.sequence_limit,source.committed_count,"
+            "source.certified_prefix_count,custody.prior_lifecycle,custody.disposition "
+            "FROM capture_historical_custody custody JOIN capture_source source ON source.source_id=custody.source_id "
+            "WHERE custody.disposition IN ('pending','admitted') ORDER BY source.sequence_start"
+        )
+    )
     intervals: list[tuple[int, int]] = []
     losses: list[tuple[int, int]] = []
     boundaries: list[tuple[int, int]] = []
@@ -491,6 +496,18 @@ def historical_proven_frontier(connection: sqlite3.Connection, frontier: int, so
             losses.append((start + count, loss_end))
             if loss_end < limit:
                 boundaries.append((loss_end, limit))
+    return frontier, intervals, losses, boundaries
+
+
+def historical_proven_frontier(connection: sqlite3.Connection, frontier: int, source_ids: frozenset[str]) -> int:
+    """Compute the maximum proven frontier given historical custody and verified intervals."""
+    completed = _completed_historical_sources(connection)
+    permit = find_physical_continuation(connection, source_ids)
+    if permit is not None:
+        frontier = min(frontier, permit.repeat_end)
+    frontier, intervals, losses, boundaries = _collect_historical_custody_bounds(
+        connection, source_ids, completed, permit, frontier
+    )
     if boundaries:
         boundaries = _ordered_historical_boundaries(connection, boundaries, source_ids, completed)
         intervals.extend(_verified_audio_intervals(connection, source_ids))
@@ -503,18 +520,64 @@ def _unpublished_sources(
     return {key: value for key, value in sources.items() if key not in completed}
 
 
-def typed_source_admissions(
-    audio_store: InternalAudioStore,
+def _index_typed_sources(
     sources: tuple[TypedPublicationSource, ...] | list[TypedPublicationSource],
-    frontier: int | None,
-) -> tuple[TypedAdmission, ...]:
-    """Admit verified sealed or certified blocked sources bounded by the publication frontier."""
+) -> dict[str, tuple[TypedPublicationSource, CaptureSource]]:
     supplied: dict[str, tuple[TypedPublicationSource, CaptureSource]] = {}
     for reader in sources:
         snapshot = reader.source
         if snapshot.source_id in supplied:
             raise ReadyBundleError("typed publication source is duplicated")
         supplied[snapshot.source_id] = (reader, snapshot)
+    return supplied
+
+
+def _admit_typed_source(
+    connection: sqlite3.Connection,
+    audio_store: InternalAudioStore,
+    source_id: str,
+    entry: tuple[TypedPublicationSource, CaptureSource],
+    frontier: int | None,
+) -> TypedAdmission | None:
+    reader, supplied_snapshot = entry
+    current = audio_store.get_source(source_id)
+    if current is None or current != supplied_snapshot:
+        raise ReadyBundleError("typed publication source snapshot changed")
+    row = cast(
+        tuple[object, ...] | None,
+        _sql_one(
+            connection.execute(
+                "SELECT certified_prefix_count, coverage_digest, block_reason, "
+                "quarantine_disposition, terminal_time, retention_deadline, "
+                "EXISTS(SELECT 1 FROM capture_historical_custody h "
+                "WHERE h.source_id=capture_source.source_id AND h.disposition='pending') "
+                "FROM capture_source WHERE source_id=?",
+                (source_id,),
+            )
+        ),
+    )
+    if row is None:
+        raise ReadyBundleError("typed publication source disappeared")
+    historical = bool(row[6])
+    decision = (
+        "legacy_custody" if historical and historical_decision(connection, source_id) == "legacy_custody" else None
+    )
+    held = historical and decision != "legacy_custody"
+    admitted = _typed_admission(reader, current, (*row[:6], held))
+    if admitted is None or not _admission_has_custody(connection, admitted, decision):
+        return None
+    if frontier is not None and current.sequence_start + admitted.admitted_count > frontier:
+        return None
+    return admitted
+
+
+def typed_source_admissions(
+    audio_store: InternalAudioStore,
+    sources: tuple[TypedPublicationSource, ...] | list[TypedPublicationSource],
+    frontier: int | None,
+) -> tuple[TypedAdmission, ...]:
+    """Admit verified sealed or certified blocked sources bounded by the publication frontier."""
+    supplied = _index_typed_sources(sources)
     admissions: list[TypedAdmission] = []
     try:
         with (
@@ -527,40 +590,10 @@ def typed_source_admissions(
                 | published_ordered_sources(connection)
                 | completed_physical_originals(connection)
             )
-            for source_id, (reader, supplied_snapshot) in _unpublished_sources(supplied, completed).items():
-                current = audio_store.get_source(source_id)
-                if current is None or current != supplied_snapshot:
-                    raise ReadyBundleError("typed publication source snapshot changed")
-                row = cast(
-                    tuple[object, ...] | None,
-                    _sql_one(
-                        connection.execute(
-                            "SELECT certified_prefix_count, coverage_digest, block_reason, "
-                            "quarantine_disposition, terminal_time, retention_deadline, "
-                            "EXISTS(SELECT 1 FROM capture_historical_custody h "
-                            "WHERE h.source_id=capture_source.source_id AND h.disposition='pending') "
-                            "FROM capture_source WHERE source_id=?",
-                            (source_id,),
-                        )
-                    ),
-                )
-                if row is None:
-                    raise ReadyBundleError("typed publication source disappeared")
-                historical = bool(row[6])
-                decision = (
-                    "legacy_custody"
-                    if historical and historical_decision(connection, source_id) == "legacy_custody"
-                    else None
-                )
-                held = historical and decision != "legacy_custody"
-                admitted = _typed_admission(reader, current, (*row[:6], held))
-                if admitted is None:
-                    continue
-                if not _admission_has_custody(connection, admitted, decision):
-                    continue
-                if frontier is not None and current.sequence_start + admitted.admitted_count > frontier:
-                    continue
-                admissions.append(admitted)
+            for source_id, entry in _unpublished_sources(supplied, completed).items():
+                admitted = _admit_typed_source(connection, audio_store, source_id, entry, frontier)
+                if admitted is not None:
+                    admissions.append(admitted)
     except (OSError, StateDBError, sqlite3.DatabaseError, ValueError) as error:
         raise_if_sqlite_storage_fault(error)
         raise ReadyBundleError("typed publication source state is unreadable") from error

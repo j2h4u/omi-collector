@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.5](https://github.com/j2h4u/omi-collector/compare/v1.2.4...v1.2.5) (2026-12-21)
+
+
+### Maintenance
+
+* **deps:** bump the python-minor-patch group across 1 directory with 6 updates ([e6e2c5f](https://github.com/j2h4u/omi-collector/commit/e6e2c5fb089cbd231f2a4bf888d008bf9e4d96b5))
+* **deps:** update pinned jscpd contract version to 5.4.4 ([e6e2c5f](https://github.com/j2h4u/omi-collector/commit/e6e2c5fb089cbd231f2a4bf888d008bf9e4d96b5))
+
 ## [1.2.4](https://github.com/j2h4u/omi-collector/compare/v1.2.3...v1.2.4) (2026-12-21)
 
 

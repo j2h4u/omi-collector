@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/j2h4u/omi-collector/compare/v1.2.2...v1.2.3) (2026-12-21)
+
+
+### Refactoring
+
+* **capture:** simplify high-complexity hotspots and break import cycles ([#410](https://github.com/j2h4u/omi-collector/issues/410)) ([65bbeb4](https://github.com/j2h4u/omi-collector/commit/65bbeb434caa332176f840f7d22e5a5a964ec65e))
+
 ## [1.2.2](https://github.com/j2h4u/omi-collector/compare/v1.2.1...v1.2.2) (2026-12-20)
 
 

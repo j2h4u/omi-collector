@@ -17,11 +17,11 @@ from staging_test_factory import StagingStore, attempt_source
 def test_contract_validation_is_filesystem_independent() -> None:
     script = """
 import sys
-from omi_collector.capture.adapters.staging_contract import AttemptStateError, _validate_attempt_id
+from omi_collector.capture.adapters.staging_contract import AttemptStateError, validate_attempt_id
 
 assert "omi_collector.capture.adapters.staging_filesystem" not in sys.modules
 try:
-    _validate_attempt_id("not-an-attempt-id")
+    validate_attempt_id("not-an-attempt-id")
 except Exception as error:
     assert type(error) is AttemptStateError
     assert str(error) == "attempt id is invalid"

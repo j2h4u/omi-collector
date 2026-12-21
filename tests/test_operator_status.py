@@ -290,7 +290,7 @@ def test_status_skips_writer_admission_but_rejects_unsafe_database(
         pytest.fail("status ran writer admission audit")
 
     monkeypatch.setattr("omi_collector.state_migration._validate_v2_only_publication", fail_audit)
-    monkeypatch.setattr("omi_collector.state_migration._assert_private_audio_gone", fail_audit)
+    monkeypatch.setattr("omi_collector.state_migration.assert_private_audio_removed", fail_audit)
     assert collect_operator_status(layout, hours=24)["schema_version"] == 4
     path = layout.collector.state_db
     target = path.with_name("other.db")

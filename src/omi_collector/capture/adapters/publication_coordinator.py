@@ -48,7 +48,7 @@ from .ready_bundles import (
 )
 from .sqlite_compaction import compaction_failure_outcome, pending_compaction_generation, vacuum_pending
 from .staging_contract import DeviceAlreadyRunningError, FatalInternalAudioStorageError
-from .staging_filesystem import DeviceLock, _never_defer
+from .staging_filesystem import DeviceLock, never_defer
 
 _UNKNOWN_REVISION = object()
 _PUBLICATION_ERROR_PATH_LIMIT = 256
@@ -213,7 +213,7 @@ class PublicationCoordinator:
         self,
         command: PublicationCommand,
         held_lease: DeviceLock | None,
-        should_defer: Callable[[], bool] = _never_defer,
+        should_defer: Callable[[], bool] = never_defer,
     ) -> ReadyOutcome:
         latest_published: ReadyOutcome | None = None
         result: ReadyOutcome | PublicationCommand = command

@@ -443,14 +443,14 @@ def test_v4_migration_rolls_back_after_schema_creation(tmp_path: Path, monkeypat
         _drop_v5_tables(connection)
         connection.execute("PRAGMA user_version = 4")
         connection.commit()
-    validate = migration._validate_current
+    validate = migration.validate_current_state
 
     def fail_v5(connection: sqlite3.Connection, *, schema_version: int = 5) -> None:
         if schema_version == 5:
             raise StateMigrationError("injected validation failure")
         validate(connection, schema_version=schema_version)
 
-    monkeypatch.setattr(migration, "_validate_current", fail_v5)
+    monkeypatch.setattr(migration, "validate_current_state", fail_v5)
     with pytest.raises(InternalAudioMigrationError, match="observation schema migration failed"):
         initialize_collector_state(layout)
     with closing(sqlite3.connect(db.path)) as connection:

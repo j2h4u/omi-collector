@@ -19,7 +19,7 @@ from .collector_state_db import StateDB, StateDBError, StateKind, StateTransacti
 from .internal_audio_store import DEFAULT_CHUNK_LIMIT, MAX_CHUNK_LIMIT
 from .sqlite_compaction import mark_retirement_compaction_pending
 from .staging_contract import StagingError
-from .staging_filesystem import _never_defer
+from .staging_filesystem import never_defer
 
 _EXPECTED_CUSTODY_HOLD_COUNT = 2
 _CUSTODY_HOLD_REASONS = tuple(sorted(QUARANTINE_CUSTODY_HOLD_REASONS))
@@ -78,7 +78,7 @@ def sweep_terminal_quarantine(
     *,
     now_ns: int,
     retention_seconds: float,
-    should_defer: Callable[[], bool] = _never_defer,
+    should_defer: Callable[[], bool] = never_defer,
     chunk_limit: int = DEFAULT_CHUNK_LIMIT,
 ) -> SweepResult:
     """Classify and expire terminal typed quarantine evidence."""

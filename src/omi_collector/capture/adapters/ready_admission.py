@@ -47,7 +47,7 @@ from .internal_audio_store import (
 from .ordered_boundary import ordered_physical_boundary
 from .ordered_custody_queries import empty_custody_is_proven, historical_rows, ordered_ledger, published_markers
 from .ordered_full_replay import completed_ordered_replays
-from .ordered_payloads import _latest_numbered_predecessor, ordered_physical_predecessor, published_ordered_sources
+from .ordered_payloads import latest_numbered_predecessor, ordered_physical_predecessor, published_ordered_sources
 from .ordered_retirement import ordered_successor
 from .physical_continuation import PhysicalContinuation, completed_physical_originals, find_physical_continuation
 from .ready_custody import (
@@ -404,7 +404,7 @@ def _ordered_live_boundary(
         marker = ordered_physical_boundary(connection, str(source_id), frontier.sequence)
         if marker is None:
             return _completed_ordered_handoff(connection, frontier)
-        predecessor = _latest_numbered_predecessor(connection)
+        predecessor = latest_numbered_predecessor(connection)
     except ValueError:
         return None
     return predecessor.source_start if predecessor.source_start < start else None

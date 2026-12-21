@@ -49,12 +49,12 @@ from .staging_contract import (
     AttemptStateError,
     PendingAttemptError,
     StagingError,
-    _validate_attempt_id,
+    validate_attempt_id,
 )
 from .staging_filesystem import (
     DeviceLock,
     StagingFilesystem,
-    _never_defer,
+    never_defer,
 )
 
 
@@ -499,10 +499,10 @@ def admit_quarantined_prefix(
     source_id: str,
     *,
     page_limit: int = DEFAULT_CHUNK_LIMIT,
-    should_defer: Callable[[], bool] = _never_defer,
+    should_defer: Callable[[], bool] = never_defer,
 ) -> QuarantinePrefixAdmission:
     """Certify one parseable prefix and start retention for its residual evidence."""
-    _validate_attempt_id(source_id)
+    validate_attempt_id(source_id)
     if should_defer():
         raise QuarantineSalvageDeferredError("quarantine admission deferred")
     try:
@@ -548,7 +548,7 @@ def quarantine_pending(filesystem: StagingFilesystem, reason: str) -> tuple[str,
 
 def quarantine_attempt_source(filesystem: StagingFilesystem, attempt_id: str) -> str:
     """Move one preserved typed attempt into quarantine custody."""
-    _validate_attempt_id(attempt_id)
+    validate_attempt_id(attempt_id)
     try:
         with filesystem.state_db.typed_write_transaction() as connection:
             row = cast(
@@ -593,14 +593,14 @@ def terminalize_prefix_attempt(filesystem: StagingFilesystem, attempt_id: str) -
     distinct state-machine stage that wins admission independently of the
     published capture directory.
     """
-    _validate_attempt_id(attempt_id)
+    validate_attempt_id(attempt_id)
     with filesystem.device_lock(operation="terminalize_prefix_attempt"):
         _terminalize_prefix_attempt_held(filesystem, attempt_id)
 
 
 def terminalize_prefix_attempt_held(filesystem: StagingFilesystem, attempt_id: str, held_lease: DeviceLock) -> None:
     """Terminalize one prefix while the caller retains the active spool lease."""
-    _validate_attempt_id(attempt_id)
+    validate_attempt_id(attempt_id)
     filesystem.require_device_lock(held_lease)
     _terminalize_prefix_attempt_held(filesystem, attempt_id)
 
@@ -674,7 +674,7 @@ def _typed_terminalize_prefix(filesystem: StagingFilesystem, attempt_id: str) ->
 def quarantined_attempts(
     filesystem: StagingFilesystem,
     *,
-    should_defer: Callable[[], bool] = _never_defer,
+    should_defer: Callable[[], bool] = never_defer,
 ) -> tuple[str, ...]:
     """Return parseable typed quarantine sources available for admission."""
     return () if should_defer() else _typed_salvage_source_ids(filesystem)
@@ -683,7 +683,7 @@ def quarantined_attempts(
 def sweep_terminal_quarantine(
     filesystem: StagingFilesystem,
     *,
-    should_defer: Callable[[], bool] = _never_defer,
+    should_defer: Callable[[], bool] = never_defer,
     chunk_limit: int = DEFAULT_CHUNK_LIMIT,
 ) -> SweepResult:
     """Classify and expire terminal typed quarantine evidence."""

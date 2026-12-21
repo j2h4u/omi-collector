@@ -200,15 +200,15 @@
     },
     {
       "detector": "jscpd",
-      "identity": "16328758dafa8c57a183b0415367c499229bf262a313d161fb141531efc83cc0",
+      "identity": "1616a7ee83ddea36c79929e852950a85b06bfa67dc845c75ed7b97c08b470bb2",
       "count": 1,
-      "reason": "InterruptCommand and FinishReadCommand both flush a frontier, but only the latter carries the actual DONE and confirms a leg. They have different effects and result contracts. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer.py:193-209 ~ src/omi_collector/capture/adapters/attempt_writer.py:202-218."
+      "reason": "The stopped-service v2 and v3 validators share schema-check structure but enforce distinct source versions and report version-specific migration errors. Keep both migration gates explicit."
     },
     {
       "detector": "jscpd",
-      "identity": "16b17607adea859e4df0b748e436842c821d889360d35e2091dd15087a6b7386",
+      "identity": "16328758dafa8c57a183b0415367c499229bf262a313d161fb141531efc83cc0",
       "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
+      "reason": "InterruptCommand and FinishReadCommand both flush a frontier, but only the latter carries the actual DONE and confirms a leg. They have different effects and result contracts. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer.py:193-209 ~ src/omi_collector/capture/adapters/attempt_writer.py:202-218."
     },
     {
       "detector": "jscpd",
@@ -638,12 +638,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "581e379378c2e11700bbcd8cd45e85c6d5d0732d236cad6e49b17d2c90fe8af2",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "582c5484a81ec103d91b709c63ff9f37c479a10254393856e190d6e14223c628",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
@@ -887,6 +881,12 @@
       "identity": "86f65777e7b3b83f542b8e668bdf4a684320fe92650bd7b0b2c9df71be1679b0",
       "count": 1,
       "reason": "Constructed, preparing, prepared, reading and finalizing handlers admit different event sets and return different rejection/state outcomes. Common Admit/Ignore construction already uses shared result types; preserve the state-specific transition tables. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:326-333 ~ src/omi_collector/capture/adapters/attempt_writer_machine.py:358-365."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "887e4c063aabc40ee0b6bf74327db17771ee7a1c4b38b5c9f82256bb0e85ee6c",
+      "count": 1,
+      "reason": "Quarantine and the staging facade have matching local cursor and import scaffolding while retaining separate custody and orchestration responsibilities; keep the existing module boundaries."
     },
     {
       "detector": "jscpd",
@@ -1223,12 +1223,6 @@
       "identity": "bbc46b4da5919bf94336800fa01ddcbe45434e84e2806e2863ba62f47dc90ef5",
       "count": 1,
       "reason": "The same time fields are explicitly serialized inside two distinct canonical/hash envelopes: durable frontier state and per-record frozen projection. Preserve the envelopes and hash domain; this small field projection does not justify a new public serialization abstraction. Reviewed pair: src/omi_collector/capture/adapters/ready_bundles.py:2263-2272 ~ src/omi_collector/capture/adapters/ready_bundles.py:2345-2354."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "bce842d1f60241171efa157bdd0a5f2d2b36928acefc558ab9ec4b2e3b90aa4c",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
     },
     {
       "detector": "jscpd",
@@ -1628,6 +1622,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "ff8163b7ea9c6c6ffa663e603b8924dbea4a61d48f55eb60bfda1b7bac28659b",
+      "count": 1,
+      "reason": "The state-schema and audio-store cursor readers both close cursors but preserve distinct validation and StateDBError versus InternalAudioStoreError failure contracts."
+    },
+    {
+      "detector": "jscpd",
       "identity": "ff844d9cbd3051763499ef595f5379527b0efa5adf56a8e49e0e224b2dd25dd4",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -1679,12 +1679,6 @@
       "identity": "08de0df36fbaa395122970b1fdacc95781c70f7aba1360b148754f36e849bfba",
       "count": 1,
       "reason": "READ_BEGIN binds a prepared device range and lifecycle, whereas replay-observation appends conflicting evidence for a later comparison. The durable transaction boundaries are independent. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:740-751 ~ src/omi_collector/capture/adapters/internal_audio_store.py:960-968."
-    },
-    {
-      "detector": "pyscn",
-      "identity": "0917e68220e3f924355be85fbfa54f9978093594cef1b8a2085e5dbd4ebefdf3",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
     },
     {
       "detector": "pyscn",
@@ -1910,15 +1904,15 @@
     },
     {
       "detector": "pyscn",
-      "identity": "44e29d71d0fa3cc4795160cea94c6ea9bb33c2b02696b9e93c14b8cfe00c6c15",
+      "identity": "44742eb51e252bcf5aab9c56c3c34a2dc0140a288b332b753436170b4bd72ef1",
       "count": 1,
-      "reason": "Preflight and read session phases accept different result types and next commands; reading also classifies retry/pending outcomes. Preserve independent event transitions and common failure reducer. Reviewed pair: src/omi_collector/capture/application/session_machine.py:179-187 ~ src/omi_collector/capture/application/session_machine.py:190-204."
+      "reason": "The state-schema and audio-store cursor readers both close cursors but preserve distinct validation and StateDBError versus InternalAudioStoreError failure contracts."
     },
     {
       "detector": "pyscn",
-      "identity": "4516791f001c7ddac7e32edbcdc9f737ce88e115babbbf961123333e5aeee5b1",
+      "identity": "44e29d71d0fa3cc4795160cea94c6ea9bb33c2b02696b9e93c14b8cfe00c6c15",
       "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
+      "reason": "Preflight and read session phases accept different result types and next commands; reading also classifies retry/pending outcomes. Preserve independent event transitions and common failure reducer. Reviewed pair: src/omi_collector/capture/application/session_machine.py:179-187 ~ src/omi_collector/capture/application/session_machine.py:190-204."
     },
     {
       "detector": "pyscn",
@@ -1967,12 +1961,6 @@
       "identity": "56c53f4e3ef7b496b91e8a62bc8a99de866854a10465b495f96a60e066a4a156",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "pyscn",
-      "identity": "56f277413c9e5186cabb8006b54be11f9bb6cdf806a2676a866dcfa93f97fde2",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
     },
     {
       "detector": "pyscn",
@@ -2045,6 +2033,12 @@
       "identity": "6207abad3664db618ba4f98290a9a6d45b068dce8ab3367d27f0889b7cd0bc32",
       "count": 1,
       "reason": "SpoolWindowMetrics describes visible records and unproven gaps while FirmwareLifetimeMetrics describes lifetime firmware counters; their dataclasses and periods differ. Reviewed pair: src/omi_collector/spool_metrics.py:26-45 ~ src/omi_collector/spool_metrics.py:49-67."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "63139cb4cb1f266be9168d341c584955f14b5d5ef65aab73a818c31716772b2c",
+      "count": 1,
+      "reason": "The v3 validator checks the previous migration source schema; current-state validation also enforces current audio schema and publication-contract invariants."
     },
     {
       "detector": "pyscn",
@@ -2348,12 +2342,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "adfb124be380c046f69b56bfb3936e56ac2e576203abbf8a742d68e8a752d9c6",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "pyscn",
       "identity": "b0c2ddf19fa1864b7ccc8bece61d8d5c8f1dc3ae9474dc8adc59459e361ad0a3",
       "count": 1,
       "reason": "Durable attempt descriptor and ephemeral progress event carry different transfer intent versus UI/accounting values. Matching annotation/default shape is independent schema design. Reviewed pair: src/omi_collector/capture/adapters/staging_contract.py:77-86 ~ src/omi_collector/capture/application/collector.py:154-161."
@@ -2441,6 +2429,12 @@
       "identity": "c0e232267df9027a90426f46718d09faef51eb6c6f95053ac77a9bbc56aeeaf6",
       "count": 1,
       "reason": "Initial leg preparation may create an attempt, whereas recovery requires existing prepared custody and persists recovery intent. Shared local counter resets follow different durable effects. Reviewed pair: src/omi_collector/capture/adapters/staging_writer.py:114-127 ~ src/omi_collector/capture/adapters/staging_writer.py:129-140."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "c63ed9e9f9be3d029c2359fb0262eedf392215350690d738c992e7c3f5c540fa",
+      "count": 1,
+      "reason": "The v2 and v3 validators share the typed-schema check sequence while checking different supported schema versions and migration messages."
     },
     {
       "detector": "pyscn",
@@ -2633,6 +2627,12 @@
       "identity": "fd8f734b85dcc453c02d8a6b350ece74b5c6b8fdd997512bc987acba24781466",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "fec26ed441320afeaa6bf0040704abd25afa84b8c1469af3895928df4780db66",
+      "count": 1,
+      "reason": "The v2 validator checks the legacy migration source schema; current-state validation also enforces current audio schema and publication-contract invariants."
     },
     {
       "detector": "pyscn",

@@ -47,7 +47,7 @@ POLICY: dict[str, object] = {
         "exclude_patterns": ["**/*.pyc"],
     },
     "jscpd": {
-        "version": "5.4.3",
+        "version": "5.4.4",
         "minTokens": 50,
         "minLines": 5,
         "maxLines": 1_000_000,
@@ -222,7 +222,7 @@ def _run(arguments: list[str], cwd: Path) -> str:
 
 def _binaries(staged: Path) -> dict[str, str]:
     binaries: dict[str, str] = {}
-    for name, expected in (("pyscn", "pyscn version 1.33.4"), ("jscpd", "jscpd 5.4.3")):
+    for name, expected in (("pyscn", "pyscn version 1.33.4"), ("jscpd", "jscpd 5.4.4")):
         binary = shutil.which(name)
         _require(binary is not None, f"Missing locked tool: {name}")
         binaries[name] = cast("str", binary)

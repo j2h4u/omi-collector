@@ -43,7 +43,7 @@
         ]
       },
       "jscpd": {
-        "version": "5.4.3",
+        "version": "5.4.4",
         "minTokens": 50,
         "minLines": 5,
         "maxLines": 1000000,
@@ -224,6 +224,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "18563d32a9aef44d5c7df1a733868860e4548f6d93985a35ecc1d83ea2e04c8c",
+      "count": 1,
+      "reason": "Scalar JSON field validators _integer and _text in legacy_clock_import.py enforce distinct type/non-empty rules with different error messages. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/legacy_clock_import.py:345-349 ~ 352-356."
+    },
+    {
+      "detector": "jscpd",
       "identity": "187fa1f88d8e99b38f6cbc822d689bbf1ce330a707fb7ec97dc8a7ad52d1a813",
       "count": 1,
       "reason": "Visit lifecycle and publication lifecycle marker types belong to separate event unions."
@@ -365,6 +371,12 @@
       "identity": "30afffdae851a847f19708c7959e7fbc3ad998e293114c72a6916f1c21500ddd",
       "count": 1,
       "reason": "Confirmed loss facts and firmware lifetime metrics serialize distinct schemas and field meanings."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "30b5fadfa5b730399b672883e24f9beea05f11032a2d15387ea6434e9396e2d5",
+      "count": 1,
+      "reason": "Ring and last_drain observation validation in public_drain.py check distinct JSON key schemas and field types. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/public_drain.py:355-359 ~ 364-368."
     },
     {
       "detector": "jscpd",
@@ -566,6 +578,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "509b3036117550a1c34227db9bb623dd2e9ea058edc737ce3774e4f73eab4dae",
+      "count": 1,
+      "reason": "Successive authenticate_source guards verify predecessor custody and replay source custody with distinct error messages. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/ordered_full_replay.py:57-61 ~ 74-78."
+    },
+    {
+      "detector": "jscpd",
       "identity": "5185eea63a05d762dbdc76eaa1fe003a20f7e6e5e617b784d8d19925b7231a8a",
       "count": 1,
       "reason": "quarantine_unconfirmed moves a provisional source into custody; finish_read records actual DONE and validates byte count. Their result types and terminal effects differ. Reviewed pair: src/omi_collector/capture/adapters/staging_writer.py:220-229 ~ src/omi_collector/capture/adapters/staging_writer.py:234-243."
@@ -593,6 +611,12 @@
       "identity": "530038cf5108379feadee987023327a0cbfc24a325dfd0902c5ecbb28749ffcd",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "53783ad8204eb142330d28e8e59f972bd2b10a9a0ce8fac64a042a57be349e93",
+      "count": 1,
+      "reason": "Boundary ledger document loops in ordered_custody_queries.py and ordered_payloads.py validate and filter distinct ledger projections. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/ordered_custody_queries.py:215-219 ~ src/omi_collector/capture/adapters/ordered_payloads.py:119-123."
     },
     {
       "detector": "jscpd",
@@ -674,6 +698,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "6543e47c5ee13daf4c378f8ce5369a0023e3b4be294dba041589f39324ae86d8",
+      "count": 1,
+      "reason": "Read-only @property accessors on TransferArena expose distinct snapshot geometry fields (start_sequence, record_size, total_records, total_bytes, received_bytes). Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/domain/transfer_arena.py:115-133 ~ 120-138."
+    },
+    {
+      "detector": "jscpd",
       "identity": "679daaa7106ce64d7056a1994a90db7bd4043c892aed4fa4779879286fd341bb",
       "count": 1,
       "reason": "Ring STATUS, INFO and ACK decoders have different exact lengths, opcodes, field widths and little/big endian layouts. Shared _read_uint and length/opcode validators already centralize common binary operations. Reviewed pair: src/omi_collector/capture/domain/ring_protocol.py:106-120 ~ src/omi_collector/capture/domain/ring_protocol.py:94-108."
@@ -740,6 +770,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "7560df7738cc7aaff22ef186793f266f9fac545408042ecf756569cdf981c688",
+      "count": 1,
+      "reason": "Dataclass field declarations for distinct threading.Event flags and lock on campaign coordinator state. Surfaced by jscpd 5.4.4. Reviewed pair: scripts/mutation_campaign.py:105-109 ~ 106-110."
+    },
+    {
+      "detector": "jscpd",
       "identity": "75711505c2e1272cf7cce17b869085be2979d9f7fed74a9a2dc88e17bfe5fffe",
       "count": 1,
       "reason": "Explicit state/event/directive declarations and enum members represent different writer, presence, visit, batch, source-audio and quarantine automata. Type identity and enum values are the dispatch contract; shape reuse must not merge these state spaces. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:175-191 ~ src/omi_collector/capture/domain/internal_audio_machine.py:24-40."
@@ -761,6 +797,12 @@
       "identity": "772a7562ac29f5ef4c1e57acb00d47b25da2c6f59c08baf5a57730a8855c924a",
       "count": 1,
       "reason": "Typer command signatures, lazy imports, confirmations and guarded contexts belong to distinct init/recovery/PHY/probe/info/metrics commands with different side effects. Matching option/exception syntax is intentional command-boundary shape, not one operation. Reviewed pair: src/omi_collector/cli.py:502-508 ~ src/omi_collector/cli.py:678-686."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7824f361805cde45c26ca5b2055bb06fdb6ca373c44f634941155faaf9a40995",
+      "count": 1,
+      "reason": "Protocol coroutine method stubs (recover_phy, probe, info, collect) declare distinct CLI commands. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/cli.py:53-57 ~ 55-59."
     },
     {
       "detector": "jscpd",
@@ -797,6 +839,12 @@
       "identity": "7f466a261a7fce61634686d56e1ad559ee343fccb6419abe14a89c709a99d838",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/debug_logging.py:183-211 ~ src/omi_collector/capture/adapters/quality_metrics.py:38-66."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7f82b05ea814013f57565340ae2f1962d85e2382810de16fce438cb91b949654",
+      "count": 1,
+      "reason": "Scalar JSON field validators _string and _integer in confirmed_loss.py enforce distinct types and error messages. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/confirmed_loss.py:208-212 ~ 215-219."
     },
     {
       "detector": "jscpd",
@@ -914,6 +962,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "9255e5146a8d45d6c32d63000caee5437e2ba5670bf61935ebccacca001efe85",
+      "count": 1,
+      "reason": "Shared import list of HCI link protocol types in ble_link_observability.py and session_lifecycle.py contains no executable logic. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/ble_link_observability.py:29-55 ~ src/omi_collector/capture/application/session_lifecycle.py:99-125."
+    },
+    {
+      "detector": "jscpd",
       "identity": "925d969d36e46bd314f24b8739b195a1cd5d8bf78dfda1eb741143bad318bd76",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -989,6 +1043,12 @@
       "identity": "a1539f5a3b2ef58a25382fa37f0babe58084b0f91516bf5e8b01189fd8206e7a",
       "count": 1,
       "reason": "The windows overlap the single writer-command dispatcher. Shared data draining is already _drain_data; checkpoint, interrupt and seal intentionally call different target effects. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer.py:695-701 ~ src/omi_collector/capture/adapters/attempt_writer.py:698-704."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "a1594f64ad543fc4c51a8ebbe40b0304c3445f289aa95a9b23624b9a4a5a590c",
+      "count": 1,
+      "reason": "Ring and battery observation validation in public_drain.py check distinct JSON key schemas and bounds. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/public_drain.py:357-361 ~ 374-378."
     },
     {
       "detector": "jscpd",
@@ -1148,12 +1208,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "b5fa3515c638320c728d4df32dc9f2e54d9c6e77f82bc40c21c4d2054b061505",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "b747c0855f682a90ebab1c8b4cbc95b928cc1e2685a682d9e6debd69939a4c09",
       "count": 1,
       "reason": "The reported models and as_dict methods encode separate PHY outcomes, connection parameters, loss facts, lock context, quality events and status/lifetime aggregates. Explicit schema keys and units are public contracts; do not combine them because normalized field assignments look alike. Reviewed pair: src/omi_collector/capture/adapters/confirmed_loss.py:50-58 ~ src/omi_collector/operator_status.py:81-89."
@@ -1250,15 +1304,15 @@
     },
     {
       "detector": "jscpd",
-      "identity": "cc2712e8edb88deba84a2e7992840e6acea5d07386ac057ccd3f42910b41fe75",
+      "identity": "cb47c9cd48ff8a69ffbaf6dbd934fe75fdb307e6b30261fbde429397520ae131",
       "count": 1,
-      "reason": "Prepare-leg, READ_BEGIN and interruption are distinct durable FSM mutations with different SQL predicates, state transitions and durability diagnostics. Their shared rollback/storage-fault handling already calls common helpers; do not replace them with a generic transaction effect. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:709-718 ~ src/omi_collector/capture/adapters/internal_audio_store.py:745-754."
+      "reason": "Physical import document lookup loops in ordered_custody.py and ordered_payloads.py filter distinct state markers. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/ordered_custody.py:57-61 ~ src/omi_collector/capture/adapters/ordered_payloads.py:185-189."
     },
     {
       "detector": "jscpd",
-      "identity": "cc473b0c4712dd7f33a364b0a4b2bcfade03560fcfcc44023bc0993138228469",
+      "identity": "cc2712e8edb88deba84a2e7992840e6acea5d07386ac057ccd3f42910b41fe75",
       "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
+      "reason": "Prepare-leg, READ_BEGIN and interruption are distinct durable FSM mutations with different SQL predicates, state transitions and durability diagnostics. Their shared rollback/storage-fault handling already calls common helpers; do not replace them with a generic transaction effect. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:709-718 ~ src/omi_collector/capture/adapters/internal_audio_store.py:745-754."
     },
     {
       "detector": "jscpd",
@@ -1304,6 +1358,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "d2679b569adb2ce2b9436b1f2d2749e31547c0acc54a38126d92862155d4c337",
+      "count": 1,
+      "reason": "Protocol method declarations for distinct store maintenance operations in ports.py. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/application/ports.py:406-410 ~ 408-412."
+    },
+    {
+      "detector": "jscpd",
       "identity": "d3619db04360057f3b8d76789f1e1fc4358ab3a144b239ab3ef304353199fdba",
       "count": 1,
       "reason": "Teardown and checkpoint phases forbid different retry outcomes and complete different effects. Identical terminal error/cancellation shapes do not make their phase contracts interchangeable. Reviewed pair: src/omi_collector/capture/application/session_machine.py:222-231 ~ src/omi_collector/capture/application/session_machine.py:236-245."
@@ -1331,6 +1391,12 @@
       "identity": "d68518706da5f74b41b091f588f51975f446fb3d10ef132414f10c17be6c7454",
       "count": 1,
       "reason": "Connect, INFO and preflight handlers advance different session phases and differ in whether a physical session exists. Existing failure reduction is shared; retain explicit state/event dispatch. Reviewed pair: src/omi_collector/capture/application/session_machine.py:158-167 ~ src/omi_collector/capture/application/session_machine.py:167-176."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d715f18aff5075ce8f41a564e2f556656f6c041882fd34a179db77362fe6883d",
+      "count": 1,
+      "reason": "Read-only @property accessors attempt_id and durable_prefix on StagingWriter enforce prepared-state precondition before delegating to distinct fields. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/staging_writer.py:117-121 ~ 124-128."
     },
     {
       "detector": "jscpd",
@@ -1517,12 +1583,6 @@
       "identity": "f27702ff3e583f01394fc65bf6e51f358113100e1c73496632ceabeca86fbf7a",
       "count": 1,
       "reason": "Attempt writer completion and failure events and presence scanning directives belong to separate state machines and their types drive distinct dispatch. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:128-147 ~ src/omi_collector/capture/application/presence_machine.py:194-213."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "f28c7315ff4c597355dbf652d90bf0f61587fbaba38dcacb22be6d8aba5a8b7b",
-      "count": 1,
-      "reason": "Writer properties expose lock-protected submitted/written counters, whereas arena properties expose immutable snapshot geometry and receive/leg watermarks. Existing aliases already delegate; normalization matches trivial accessors with different units and synchronization. Reviewed pair: src/omi_collector/capture/domain/transfer_arena.py:113-133 ~ src/omi_collector/capture/domain/transfer_arena.py:118-138."
     },
     {
       "detector": "jscpd",

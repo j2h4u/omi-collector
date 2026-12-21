@@ -140,7 +140,9 @@ Baseline coverage failures retain their complete logs on disk while console
 output stays bounded.
 
 The command sets `COVERAGE_CORE=ctrace`: Gremlins uses dynamic test contexts,
-which require this coverage backend on our Python 3.14 stack. The pinned fork
+which require this coverage backend on our Python 3.14 stack. Normal test and
+CRAP runs use Python 3.14's built-in `core = "sysmon"` in `[tool.coverage.run]`
+for lower tracing overhead while preserving identical line and branch totals. The pinned fork
 also selects a compatible tracer for its private coverage subprocess, so direct
 Gremlins invocations retain distinct test contexts. Defaults, annotations, decorators
 and module/class initialization require the complete test suite because their

@@ -5,14 +5,40 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from ..domain.clock_state import ClockRange, ClockState
 
-if TYPE_CHECKING:
-    from .legacy_clock_import import ClockObservation
-
 _RTC_QUANTIZATION_UNCERTAINTY_SECONDS = 1.0
+
+
+class ClockObservationView(Protocol):
+    """Read-only observation fields required to anchor clock segments."""
+
+    @property
+    def observation_id(self) -> str: ...
+    @property
+    def causal_order(self) -> int: ...
+    @property
+    def evidence_kind(self) -> str: ...
+    @property
+    def host_realtime_start(self) -> float: ...
+    @property
+    def host_realtime_end(self) -> float: ...
+    @property
+    def device_epoch(self) -> int: ...
+    @property
+    def info_sequence_min(self) -> int: ...
+    @property
+    def info_sequence_max(self) -> int: ...
+    @property
+    def operation_id(self) -> str | None: ...
+    @property
+    def effective_boundary_sequence(self) -> int | None: ...
+    @property
+    def observation_role(self) -> str: ...
+    @property
+    def parent_observation_id(self) -> str | None: ...
 
 
 class ClockSegmentError(ValueError):
@@ -44,7 +70,9 @@ class ClockSegment:
     confidence: str = "confirmed"
 
     @classmethod
-    def from_confirmed_membership(cls, observation: ClockObservation, membership: ClockEpochMembership) -> ClockSegment:
+    def from_confirmed_membership(
+        cls, observation: ClockObservationView, membership: ClockEpochMembership
+    ) -> ClockSegment:
         """Anchor an explicitly confirmed native epoch to its RTC-read midpoint."""
         midpoint = (observation.host_realtime_start + observation.host_realtime_end) / 2.0
         if observation.evidence_kind != "native_trusted" or membership.observation_id != observation.observation_id:
@@ -60,7 +88,7 @@ class ClockSegment:
 
     @classmethod
     def from_approximate_observation(
-        cls, observation: ClockObservation, start_sequence: int, next_sequence: int
+        cls, observation: ClockObservationView, start_sequence: int, next_sequence: int
     ) -> ClockSegment:
         """Estimate an unconfirmed range from an INFO read and its host-time midpoint."""
         if observation.evidence_kind != "native_trusted":
@@ -128,7 +156,7 @@ class ClockSegmentMap:
 
 
 def segments_with_estimates(
-    observations: tuple[ClockObservation, ...],
+    observations: tuple[ClockObservationView, ...],
     confirmed: ClockSegmentMap,
     verified_operations: frozenset[str] = frozenset(),
 ) -> ClockSegmentMap:
@@ -147,8 +175,8 @@ def segments_with_estimates(
 
 
 def _approximate_segments(
-    observations: tuple[ClockObservation, ...],
-    by_id: dict[str, ClockObservation],
+    observations: tuple[ClockObservationView, ...],
+    by_id: dict[str, ClockObservationView],
     boundaries: tuple[tuple[int, int], ...],
 ) -> tuple[tuple[int, ClockSegment], ...]:
     estimates: list[tuple[int, ClockSegment]] = []
@@ -164,9 +192,9 @@ def _approximate_segments(
 
 
 def _approximate_bounds(
-    observation: ClockObservation,
-    observations: tuple[ClockObservation, ...],
-    by_id: dict[str, ClockObservation],
+    observation: ClockObservationView,
+    observations: tuple[ClockObservationView, ...],
+    by_id: dict[str, ClockObservationView],
     boundaries: tuple[tuple[int, int], ...],
 ) -> tuple[int, int] | None:
     start, end = observation.info_sequence_min, observation.info_sequence_max
@@ -201,8 +229,8 @@ def _approximate_bounds(
 
 
 def _verified_boundaries(
-    observations: tuple[ClockObservation, ...],
-    by_id: dict[str, ClockObservation],
+    observations: tuple[ClockObservationView, ...],
+    by_id: dict[str, ClockObservationView],
     verified_operations: frozenset[str],
 ) -> tuple[tuple[int, int], ...]:
     return tuple(

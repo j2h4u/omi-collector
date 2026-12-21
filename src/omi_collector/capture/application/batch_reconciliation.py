@@ -727,6 +727,24 @@ async def _read_leg_with_progress(
             quality.note_read(options.clock() - started_at, requested_records)
 
 
+async def _await_cadence_snapshot(
+    mailbox: collector.ProgressMailbox,
+    snapshot: collector.ProgressSnapshot,
+    deadline: float,
+    loop: asyncio.AbstractEventLoop,
+) -> collector.ProgressSnapshot:
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return mailbox.snapshot
+        try:
+            snapshot = await asyncio.wait_for(mailbox.wait_for_change(snapshot.revision), remaining)
+        except TimeoutError:
+            return mailbox.snapshot
+        if snapshot.terminal:
+            return snapshot
+
+
 async def _pump_progress(
     mailbox: collector.ProgressMailbox,
     callback: collector.ProgressCallback,
@@ -739,19 +757,7 @@ async def _pump_progress(
     while True:
         snapshot = await mailbox.wait_for_change(revision)
         if not snapshot.terminal and last_reported_at is not None:
-            deadline = last_reported_at + interval
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    snapshot = mailbox.snapshot
-                    break
-                try:
-                    snapshot = await asyncio.wait_for(mailbox.wait_for_change(snapshot.revision), remaining)
-                except TimeoutError:
-                    snapshot = mailbox.snapshot
-                    break
-                if snapshot.terminal:
-                    break
+            snapshot = await _await_cadence_snapshot(mailbox, snapshot, last_reported_at + interval, loop)
         if snapshot.event is not None:
             await _report_progress_safely(callback, snapshot.event)
             last_reported_at = loop.time()

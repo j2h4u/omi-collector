@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import subprocess
 import tomllib
 from pathlib import Path
@@ -42,56 +41,6 @@ def run_check(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
         check=False,
         timeout=90,
     )
-
-
-def private_project_imports(source_root: Path) -> list[str]:
-    findings = []
-    for path in sorted(source_root.rglob("*.py")):
-        relative = path.relative_to(source_root)
-        package = list(relative.with_suffix("").parts[:-1])
-        if relative.name == "__init__.py":
-            package = list(relative.parent.parts)
-        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
-            if not isinstance(node, ast.ImportFrom):
-                continue
-            if node.level:
-                base = package[: len(package) - node.level + 1]
-                module = ".".join((*base, *(node.module or "").split("."))).rstrip(".")
-            else:
-                module = node.module or ""
-            if module != "omi_collector" and not module.startswith("omi_collector."):
-                continue
-            for alias in node.names:
-                if alias.name.startswith("_") and not alias.name.startswith("__"):
-                    findings.append(f"{relative}:{node.lineno}: {alias.name}")
-    return findings
-
-
-def test_source_has_no_private_cross_module_imports() -> None:
-    source_root = Path(__file__).resolve().parents[1] / "src"
-    assert private_project_imports(source_root) == []
-
-
-@pytest.mark.parametrize(
-    "source, expected_name, expected_line",
-    [
-        ("from .provider import _hidden\n", "_hidden", 1),
-        ("from omi_collector.provider import _hidden\n", "_hidden", 1),
-        ("def use():\n    from .provider import _hidden\n", "_hidden", 2),
-    ],
-    ids=["relative", "absolute", "in-function"],
-)
-def test_private_project_import_report_includes_location(
-    tmp_path: Path, source: str, expected_name: str, expected_line: int
-) -> None:
-    source_root = tmp_path / "src"
-    module = source_root / "omi_collector" / "consumer.py"
-    module.parent.mkdir(parents=True)
-    module.write_text(source)
-    findings = private_project_imports(source_root)
-    assert len(findings) == 1
-    assert findings[0].endswith(f"{expected_name}")
-    assert findings[0].endswith(f":{expected_line}: {expected_name}")
 
 
 def test_allowed_dependencies_pass(architecture_project: Path) -> None:

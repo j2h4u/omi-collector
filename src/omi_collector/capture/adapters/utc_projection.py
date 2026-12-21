@@ -21,10 +21,10 @@ from .internal_audio_store import (
     DEFAULT_CHUNK_LIMIT,
     MAX_PROTOCOL_UINT32,
     InternalAudioStoreError,
-    _chunk_limit,
-    _fetchall,
-    _fetchone,
     decode_sequence,
+    fetch_all_rows,
+    fetch_one_row,
+    validate_chunk_limit,
 )
 
 __all__ = ["clock_mapping_revision", "refresh_utc_projection"]
@@ -69,7 +69,7 @@ def clock_mapping_revision(state_db: StateDB) -> str:
 def refresh_utc_projection(state_db: StateDB, *, chunk_limit: int = DEFAULT_CHUNK_LIMIT) -> int:
     """Refresh at most one indexed chunk of stale unpublished UTC projections."""
 
-    limit = _chunk_limit(chunk_limit)
+    limit = validate_chunk_limit(chunk_limit)
     payload, revision, segments = _clock_projection_snapshot(state_db)
     try:
         with state_db.access():
@@ -126,7 +126,7 @@ def _clock_projection_snapshot(state_db: StateDB) -> tuple[str | None, str, Cloc
 
 
 def _clock_payload_text(connection: sqlite3.Connection) -> str | None:
-    row = _fetchone(connection.execute("SELECT payload FROM state WHERE kind = 'clock' AND id = 'current'"))
+    row = fetch_one_row(connection.execute("SELECT payload FROM state WHERE kind = 'clock' AND id = 'current'"))
     if row is None:
         return None
     payload = cast(object, row[0])
@@ -148,7 +148,7 @@ def _stale_projection_rows(
         remaining = limit - len(rows)
         if remaining == 0:
             break
-        selected = _fetchall(connection.execute(query, (*parameters, remaining)))
+        selected = fetch_all_rows(connection.execute(query, (*parameters, remaining)))
         rows.extend(
             (
                 cast(str, row[0]),

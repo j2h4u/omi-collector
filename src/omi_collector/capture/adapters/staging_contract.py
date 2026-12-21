@@ -88,18 +88,18 @@ class AttemptDescriptor:
     read_begin_count: int | None = None
 
 
-def _validate_attempt_id(attempt_id: str) -> None:
+def validate_attempt_id(attempt_id: str) -> None:
     if len(attempt_id) != _ATTEMPT_ID_LENGTH or any(char not in "0123456789abcdef" for char in attempt_id):
         raise AttemptStateError("attempt id is invalid")
 
 
-def _validate_int(value: int, label: str) -> None:
+def validate_nonnegative_int(value: int, label: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise AttemptStateError(f"{label} must be a non-negative integer")
 
 
-def _validate_count(value: int) -> None:
-    _validate_int(value, "packet_count")
+def validate_packet_count(value: int) -> None:
+    validate_nonnegative_int(value, "packet_count")
     if value == 0:
         raise AttemptStateError("packet_count must be positive")
     if value > _MAX_READ_PACKET_COUNT:

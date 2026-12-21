@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 _PAYLOAD_DATA_LIMIT = 439
-_MAX_PACKET_SIZE = 160
+MAX_PACKET_SIZE = 160
 _PACKET_SAMPLES = 960
 _SILK_CONFIG_LIMIT = 12
 _HYBRID_CONFIG_LIMIT = 16
@@ -53,12 +53,12 @@ def _inspect_record(record: bytes, *, mono: bool) -> RecordAudioLayout:
             continue
         end = offset + size
         if end >= len(payload):
-            if size > _MAX_PACKET_SIZE:
+            if size > MAX_PACKET_SIZE:
                 raise ValueError("invalid Opus packet size")
             overflow_size = size
             break
         packet = payload[offset:end]
-        if size > _MAX_PACKET_SIZE or not _is_20ms(packet) or (mono and packet[0] & 0x04):
+        if size > MAX_PACKET_SIZE or not is_20ms_packet(packet) or (mono and packet[0] & 0x04):
             raise ValueError("invalid 20 ms Opus packet")
         count += 1
         packets.append(packet)
@@ -66,7 +66,7 @@ def _inspect_record(record: bytes, *, mono: bool) -> RecordAudioLayout:
     return RecordAudioLayout(count, payload[0], overflow_size, tuple(packets))
 
 
-def _is_20ms(packet: bytes) -> bool:
+def is_20ms_packet(packet: bytes) -> bool:
     if not packet:
         return False
     toc = packet[0]

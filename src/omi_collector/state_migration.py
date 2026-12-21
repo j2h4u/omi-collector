@@ -52,8 +52,8 @@ def _validate_canonical(layout: StorageLayout, *, read_only: bool) -> None:
         mode = "ro" if read_only else "rw"
         uri = f"file:{quote(path.absolute().as_posix(), safe='/')}?mode={mode}"
         with closing(sqlite3.connect(uri, uri=True, timeout=30 if read_only else 5)) as connection:
-            _validate_current(connection)
-            _assert_private_audio_gone(layout, connection)
+            validate_current_state(connection)
+            assert_private_audio_removed(layout, connection)
     except FileNotFoundError as error:
         raise StateMigrationError("Collector SQLite database is missing; run stopped-service init-state") from error
     except PermissionError as error:
@@ -72,7 +72,7 @@ _LEGACY_TYPED_SCHEMA = 2
 _STATUS_BUSY_TIMEOUT_MS = 1_000
 
 
-def _validate_current(connection: sqlite3.Connection, *, schema_version: int = _TYPED_SCHEMA) -> None:
+def validate_current_state(connection: sqlite3.Connection, *, schema_version: int = _TYPED_SCHEMA) -> None:
     connection.row_factory = sqlite3.Row
     version_row = cast(tuple[int] | None, connection.execute("PRAGMA user_version").fetchone())
     if version_row is None:
@@ -254,7 +254,7 @@ def _validate_v2_cohort_member(
         raise InternalAudioCutoverRequiredError("active publication cohort source snapshot is invalid")
 
 
-def _validate_v2(connection: sqlite3.Connection) -> None:
+def validate_v2_state(connection: sqlite3.Connection) -> None:
     """Validate the sole stopped-service source schema for the v3 migration."""
 
     connection.row_factory = sqlite3.Row
@@ -270,7 +270,7 @@ def _validate_v2(connection: sqlite3.Connection) -> None:
         raise InternalAudioCutoverRequiredError("legacy capture rows remain in v2 state")
 
 
-def _validate_v3(connection: sqlite3.Connection) -> None:
+def validate_v3_state(connection: sqlite3.Connection) -> None:
     """Validate the stopped-service source schema for the v4 migration."""
 
     connection.row_factory = sqlite3.Row
@@ -361,7 +361,7 @@ def _check_canonical_access(path: Path, *, read_only: bool) -> None:
         raise PermissionError("Collector SQLite journal directory is not writable")
 
 
-def _assert_private_audio_gone(layout: StorageLayout, connection: sqlite3.Connection) -> None:
+def assert_private_audio_removed(layout: StorageLayout, connection: sqlite3.Connection) -> None:
     for root in (layout.collector.attempts, layout.collector.quarantine, layout.draft):
         try:
             mode = root.lstat().st_mode

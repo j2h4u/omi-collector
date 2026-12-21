@@ -45,7 +45,7 @@ def select_ordered_payload(connection: sqlite3.Connection) -> OrderedPayload | N
     """
     if not connection.in_transaction:
         raise ValueError("ordered physical selection requires a stable snapshot")
-    predecessor = _latest_numbered_predecessor(connection)
+    predecessor = latest_numbered_predecessor(connection)
     previous_start = predecessor.source_start
     published = (
         completed_physical_originals(connection)
@@ -114,7 +114,7 @@ def next_ordered_physical_start(connection: sqlite3.Connection) -> int | None:
     return None
 
 
-def _latest_numbered_predecessor(connection: sqlite3.Connection) -> OrderedPredecessor:
+def latest_numbered_predecessor(connection: sqlite3.Connection) -> OrderedPredecessor:
     entries: list[tuple[str, dict[str, object]]] = []
     for artifact_id, value in ready_publication_documents(connection):
         if not isinstance(value, dict) or not valid_ledger_entry(artifact_id, cast(dict[str, object], value)):

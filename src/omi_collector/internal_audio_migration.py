@@ -26,10 +26,10 @@ from omi_collector.capture.adapters.collector_state_schema import (
 from omi_collector.capture.adapters.ready_ledger import ReadyBundleError, migration_ledger
 from omi_collector.state_migration import (
     StateMigrationError,
-    _assert_private_audio_gone,
-    _validate_current,
-    _validate_v2,
-    _validate_v3,
+    assert_private_audio_removed,
+    validate_current_state,
+    validate_v2_state,
+    validate_v3_state,
 )
 from omi_collector.storage_layout import StorageLayout
 
@@ -93,14 +93,14 @@ def inspect_collector_state(layout: StorageLayout) -> dict[str, object]:
                 return {"schema_version": 0, "status": "state_compatible"}
             version_value = None if version is None else version[0]
             if version_value == _LEGACY_SCHEMA_VERSION:
-                _validate_v2(connection)
+                validate_v2_state(connection)
             elif version_value == _PREVIOUS_SCHEMA_VERSION:
-                _validate_v3(connection)
+                validate_v3_state(connection)
             elif version_value == _V4_SCHEMA_VERSION:
-                _validate_current(connection, schema_version=_V4_SCHEMA_VERSION)
+                validate_current_state(connection, schema_version=_V4_SCHEMA_VERSION)
             else:
-                _validate_current(connection)
-            _assert_private_audio_gone(layout, connection)
+                validate_current_state(connection)
+            assert_private_audio_removed(layout, connection)
             return {"schema_version": version_value, "status": "state_compatible"}
     except _HotJournalError:
         return {"reason": "canonical_hot_journal", "status": "recovery_required"}
@@ -154,12 +154,12 @@ def _migrate_to_v4(layout: StorageLayout, *, from_version: int) -> None:
             connection.execute("PRAGMA temp.cache_size = -256")
             connection.execute("BEGIN EXCLUSIVE")
             if from_version == _LEGACY_SCHEMA_VERSION:
-                _validate_v2(connection)
+                validate_v2_state(connection)
             elif from_version == _PREVIOUS_SCHEMA_VERSION:
-                _validate_v3(connection)
+                validate_v3_state(connection)
             else:
                 raise InternalAudioMigrationError("Collector schema is not eligible for v4 migration")
-            _assert_private_audio_gone(layout, connection)
+            assert_private_audio_removed(layout, connection)
             _require_drained_publication(layout, connection, from_version=from_version)
             if from_version == _LEGACY_SCHEMA_VERSION:
                 try:
@@ -184,7 +184,7 @@ def _migrate_to_v4(layout: StorageLayout, *, from_version: int) -> None:
                 ),
             )
             connection.execute("PRAGMA user_version = 4")
-            _validate_current(connection, schema_version=_V4_SCHEMA_VERSION)
+            validate_current_state(connection, schema_version=_V4_SCHEMA_VERSION)
             connection.commit()
         except InternalAudioMigrationError:
             connection.rollback()
@@ -206,8 +206,8 @@ def _migrate_to_v5(layout: StorageLayout) -> None:
     with closing(_connect(layout.collector.state_db)) as connection:
         try:
             connection.execute("BEGIN EXCLUSIVE")
-            _validate_current(connection, schema_version=_V4_SCHEMA_VERSION)
-            _assert_private_audio_gone(layout, connection)
+            validate_current_state(connection, schema_version=_V4_SCHEMA_VERSION)
+            assert_private_audio_removed(layout, connection)
             for ddl in OBSERVATION_DDL:
                 connection.execute(ddl)
             connection.execute(
@@ -222,7 +222,7 @@ def _migrate_to_v5(layout: StorageLayout) -> None:
                 "WHERE source.lifecycle IN ('prepared','leg_prepared','receiving','interrupted','sealed_waiting','blocked')"
             )
             connection.execute("PRAGMA user_version = 5")
-            _validate_current(connection)
+            validate_current_state(connection)
             connection.commit()
         except (OSError, sqlite3.DatabaseError, StateDBError, StateMigrationError) as error:
             connection.rollback()

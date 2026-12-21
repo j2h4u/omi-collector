@@ -60,9 +60,9 @@ from .staging_contract import (
     AttemptStateError,
     DiskSpaceError,
     PendingAttemptError,
-    _validate_attempt_id,
-    _validate_count,
-    _validate_int,
+    validate_attempt_id,
+    validate_nonnegative_int,
+    validate_packet_count,
 )
 from .staging_filesystem import (
     DEFAULT_STAGING_IO,
@@ -70,7 +70,7 @@ from .staging_filesystem import (
     StagingFilesystem,
     StagingIO,
     StagingPaths,
-    _never_defer,
+    never_defer,
 )
 from .staging_writer import StagingWriter
 from .utc_projection import refresh_utc_projection
@@ -786,14 +786,14 @@ class StagingStore:
     def quarantined_attempts(self, *, should_defer: Callable[[], bool] | None = None) -> tuple[str, ...]:
         return quarantine.quarantined_attempts(
             self._filesystem,
-            should_defer=should_defer or _never_defer,
+            should_defer=should_defer or never_defer,
         )
 
     def quarantine_state(self, source: str) -> QuarantineState:
         return quarantine.quarantine_state(self._filesystem, source)
 
     def admit_quarantined_prefix(
-        self, source: str, *, should_defer: Callable[[], bool] = _never_defer
+        self, source: str, *, should_defer: Callable[[], bool] = never_defer
     ) -> quarantine.QuarantinePrefixAdmission:
         """Admit a certified SQL prefix to the normal publication scheduler."""
         active_lease = self._filesystem.active_lease
@@ -820,7 +820,7 @@ class StagingStore:
         generation = self._state_db.get_generation()
         result = quarantine.sweep_terminal_quarantine(
             self._filesystem,
-            should_defer=should_defer or _never_defer,
+            should_defer=should_defer or never_defer,
             chunk_limit=self._config.writer.chunk_records,
         )
         if self._state_db.get_generation() != generation:
@@ -850,8 +850,8 @@ class StagingStore:
         """Prepare a restart-safe typed source before issuing READ."""
         # Mirrors the app's buffered/full-read transfer model:
         # https://github.com/BasedHardware/omi/blob/6f7c57ac1545c1931c806a01605646405d398198/app/lib/services/wals/ring_storage_sync.dart#L545-L608
-        _validate_int(start_sequence, "start_sequence")
-        _validate_count(packet_count)
+        validate_nonnegative_int(start_sequence, "start_sequence")
+        validate_packet_count(packet_count)
         source_id = uuid4().hex
         try:
             audio_store = InternalAudioStore(
@@ -874,7 +874,7 @@ class StagingStore:
 
     def open_attempt(self, attempt_id: str) -> SqliteAttemptInspection:
         """Open one immutable SQL snapshot without creating a persistent writer."""
-        _validate_attempt_id(attempt_id)
+        validate_attempt_id(attempt_id)
         try:
             typed = authenticate_capture_source(
                 self._state_db,

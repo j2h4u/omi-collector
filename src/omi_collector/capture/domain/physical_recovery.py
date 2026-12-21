@@ -118,13 +118,13 @@ class PhysicalRecordPrefix:
 
 def inspect_partial_seam(data: bytes, previous_overflow: int | None) -> PhysicalRecordPrefix:
     """Inspect the known record start through its first fault, checking packet continuity."""
-    from .opus_duration import _MAX_PACKET_SIZE, _is_20ms
+    from .opus_duration import MAX_PACKET_SIZE, is_20ms_packet
 
     if len(data) <= _TIMESTAMP_SIZE:
         raise ValueError("physical seam lacks a record header")
     first_size = data[_TIMESTAMP_SIZE]
     if previous_overflow is not None and (
-        type(previous_overflow) is not int or not 0 < previous_overflow <= _MAX_PACKET_SIZE
+        type(previous_overflow) is not int or not 0 < previous_overflow <= MAX_PACKET_SIZE
     ):
         raise ValueError("preceding packet size is invalid")
     if previous_overflow is not None and previous_overflow != first_size:
@@ -139,12 +139,12 @@ def inspect_partial_seam(data: bytes, previous_overflow: int | None) -> Physical
         if size == 0:
             continue
         end = offset + size
-        if size > _MAX_PACKET_SIZE:
+        if size > MAX_PACKET_SIZE:
             return PhysicalRecordPrefix(tuple(packets), marker, marker, first_size)
         if end > record_end or (record_end == RECORD_SIZE and end == record_end):
             return PhysicalRecordPrefix(tuple(packets), marker, None, first_size)
         packet = data[offset:end]
-        if not _is_20ms(packet) or packet[0] & 4:
+        if not is_20ms_packet(packet) or packet[0] & 4:
             return PhysicalRecordPrefix(tuple(packets), marker, marker, first_size)
         packets.append(PhysicalPacketSlice(offset, size))
         offset = end

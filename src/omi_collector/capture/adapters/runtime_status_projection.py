@@ -227,7 +227,7 @@ def merge_runtime_status(
     if parsed is None:
         raise ValueError("runtime status event timestamp is invalid")
     validate_runtime_event({"event": event, "fields": dict(fields), "timestamp": timestamp})
-    projected_fields = _runtime_fields(event, fields)
+    projected_fields = runtime_fields(event, fields)
     if event == "ble_link_rssi_observed" and projected_fields["rssi_dbm"] is None:
         return current
     current = current or {
@@ -487,7 +487,7 @@ def _parse_timestamp(value: object) -> datetime | None:
     return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
 
 
-def _runtime_fields(event: str, fields: Mapping[str, object] | Mapping[object, object]) -> dict[str, object]:
+def runtime_fields(event: str, fields: Mapping[str, object] | Mapping[object, object]) -> dict[str, object]:
     if event == "ble_link_status":
         result = {
             key: fields.get(key)

@@ -316,7 +316,7 @@ def authenticate_capture_source(
     """Authenticate canonical records against one stable source checkpoint."""
 
     source_id = _source_id(source_id)
-    limit = _chunk_limit(page_limit)
+    limit = validate_chunk_limit(page_limit)
     try:
         with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
             source = _read_capture_source(connection, source_id)
@@ -403,7 +403,7 @@ class InternalAudioStore:
         terminal_retention_seconds: float = _DEFAULT_TERMINAL_RETENTION_SECONDS,
     ) -> None:
         self.state_db = state_db
-        self.chunk_limit = _chunk_limit(chunk_limit)
+        self.chunk_limit = validate_chunk_limit(chunk_limit)
         if isinstance(busy_deadline, bool) or not isinstance(busy_deadline, (int, float)) or busy_deadline <= 0:
             raise InternalAudioStoreError("busy deadline is invalid")
         self.busy_deadline = float(busy_deadline)
@@ -708,7 +708,7 @@ class InternalAudioStore:
             self._check_source_snapshot(connection, source)
             if self._tail_from_connection(connection, source.source_id) is not None:
                 raise InternalAudioStoreError("complete source still has a partial tail")
-            completed = _fetchone(
+            completed = fetch_one_row(
                 connection.execute(
                     "SELECT 1 FROM capture_read_leg WHERE source_id=? AND leg_generation=? "
                     "AND verified_count=? AND done_next=?",
@@ -869,7 +869,7 @@ class InternalAudioStore:
     def _observation_exists(self, source: CaptureSource) -> bool:
         connection = self._require_connection()
         return (
-            _fetchone(
+            fetch_one_row(
                 connection.execute(
                     "SELECT 1 FROM capture_observation WHERE source_id=? AND leg_generation=?",
                     (source.source_id, source.current_leg_generation),
@@ -888,7 +888,7 @@ class InternalAudioStore:
         try:
             self._start_write(connection)
             self._recheck_source(connection, source)
-            row = _fetchone(
+            row = fetch_one_row(
                 connection.execute(
                     "SELECT received_bytes, tail FROM capture_observation WHERE source_id=? AND leg_generation=?",
                     (source.source_id, source.current_leg_generation),
@@ -1039,7 +1039,7 @@ class InternalAudioStore:
     def _incident_for_leg(
         self, connection: sqlite3.Connection, source: CaptureSource, fault_ordinal: int, drain: _UnconfirmedDrain
     ) -> str:
-        candidate = _fetchone(
+        candidate = fetch_one_row(
             connection.execute(
                 "SELECT candidate.incident_id FROM capture_recovery_candidate candidate "
                 "JOIN capture_framing_incident incident ON incident.incident_id=candidate.incident_id "
@@ -1049,7 +1049,7 @@ class InternalAudioStore:
             )
         )
         incident_id = source.source_id if candidate is None else str(_value(candidate, 0))
-        existing = _fetchone(
+        existing = fetch_one_row(
             connection.execute("SELECT 1 FROM capture_framing_incident WHERE incident_id=?", (incident_id,))
         )
         connection.execute(
@@ -1108,7 +1108,7 @@ class InternalAudioStore:
     def confirmed_count(self, source_id: str) -> int:
         """Return only the prefix established by a completed independent READ."""
         connection = self._require_connection()
-        row = _fetchone(
+        row = fetch_one_row(
             connection.execute(
                 "SELECT COALESCE(MAX(verified_count),0) FROM capture_read_leg WHERE source_id=?",
                 (_source_id(source_id),),
@@ -1211,7 +1211,7 @@ class InternalAudioStore:
         if received_bytes != source.current_leg_count * AUDIO_RECORD_SIZE:
             return False
         connection = self._require_connection()
-        row = _fetchone(
+        row = fetch_one_row(
             connection.execute(
                 "SELECT observation.conflict_frontier, observation.received_bytes, observation.tail "
                 "FROM capture_framing_incident incident JOIN capture_observation observation "
@@ -1247,7 +1247,7 @@ class InternalAudioStore:
         self, source: CaptureSource, done_next: int, received_bytes: int, verified_conflict: bool
     ) -> None:
         connection = self._require_connection()
-        row = _fetchone(
+        row = fetch_one_row(
             connection.execute(
                 "SELECT baseline_count FROM capture_read_leg WHERE source_id=? AND leg_generation=? AND done_next IS NULL",
                 (source.source_id, source.current_leg_generation),
@@ -1294,7 +1294,7 @@ class InternalAudioStore:
         received_bytes: int,
         tail: CaptureTail | None,
     ) -> str:
-        existing = _fetchone(
+        existing = fetch_one_row(
             connection.execute(
                 "SELECT incident_id FROM capture_observation WHERE source_id=? AND leg_generation=?",
                 (source.source_id, source.current_leg_generation),
@@ -1435,7 +1435,7 @@ class InternalAudioStore:
                             (source.source_id, count, self.chunk_limit),
                         )
                     ) as cursor:
-                        rows = _fetchall(cursor)
+                        rows = fetch_all_rows(cursor)
                     if not rows:
                         break
                     for row in rows:
@@ -1471,7 +1471,9 @@ class InternalAudioStore:
         )
 
     def _check_source_snapshot(self, connection: sqlite3.Connection, expected: CaptureSource) -> None:
-        row = _fetchone(connection.execute("SELECT * FROM capture_source WHERE source_id = ?", (expected.source_id,)))
+        row = fetch_one_row(
+            connection.execute("SELECT * FROM capture_source WHERE source_id = ?", (expected.source_id,))
+        )
         if row is None or _source_from_row(row) != expected:
             raise InternalAudioStoreError("source changed during drain")
 
@@ -1525,7 +1527,7 @@ class InternalAudioStore:
             raise InternalAudioStoreError("replay conflict could not be retained") from error
 
     def _next_replay_conflict_ordinal(self, connection: sqlite3.Connection, source_id: str) -> int:
-        row = _fetchone(
+        row = fetch_one_row(
             connection.execute(
                 "SELECT COALESCE(MAX(chunk_ordinal), -1) FROM capture_conflict WHERE source_id = ?",
                 (source_id,),
@@ -1541,7 +1543,7 @@ class InternalAudioStore:
     def _replay_conflict_disposition(
         self, connection: sqlite3.Connection, source: CaptureSource, reason: str
     ) -> tuple[str, QuarantineDisposition, int]:
-        canonical_row = _fetchone(
+        canonical_row = fetch_one_row(
             connection.execute(
                 "SELECT EXISTS(SELECT 1 FROM capture_record WHERE source_id = ?)",
                 (source.source_id,),
@@ -1694,7 +1696,7 @@ class InternalAudioStore:
             raise InternalAudioStoreError("tail read failed") from error
 
     def _tail_from_connection(self, connection: sqlite3.Connection, source_id: str) -> CaptureTail | None:
-        row = _fetchone(
+        row = fetch_one_row(
             connection.execute(
                 "SELECT leg_generation, complete_high_water, received_high_water, byte_offset, bytes "
                 "FROM capture_tail WHERE source_id = ?",
@@ -2013,7 +2015,7 @@ def _source_from_row(row: sqlite3.Row) -> CaptureSource:
 
 
 def _read_capture_source(connection: sqlite3.Connection, source_id: str) -> CaptureSource | None:
-    row = _fetchone(connection.execute("SELECT * FROM capture_source WHERE source_id = ?", (source_id,)))
+    row = fetch_one_row(connection.execute("SELECT * FROM capture_source WHERE source_id = ?", (source_id,)))
     return _source_from_row(row) if row is not None else None
 
 
@@ -2023,7 +2025,7 @@ def _read_record_page(
     after_ordinal: int,
     limit: int,
 ) -> tuple[CaptureRecord, ...]:
-    rows = _fetchall(
+    rows = fetch_all_rows(
         connection.execute(
             "SELECT source_id, ordinal, device_timestamp, payload, utc_timestamp, mapping_revision "
             "FROM capture_record WHERE source_id = ? AND ordinal > ? ORDER BY ordinal LIMIT ?",
@@ -2070,7 +2072,7 @@ def _bounded_records(records: Iterable[bytes], limit: int) -> tuple[bytes, ...]:
     return tuple(materialized)
 
 
-def _fetchone(cursor: sqlite3.Cursor) -> sqlite3.Row | None:
+def fetch_one_row(cursor: sqlite3.Cursor) -> sqlite3.Row | None:
     try:
         result = cast(object, cursor.fetchone())
     finally:
@@ -2080,7 +2082,7 @@ def _fetchone(cursor: sqlite3.Cursor) -> sqlite3.Row | None:
     return result
 
 
-def _fetchall(cursor: sqlite3.Cursor) -> list[sqlite3.Row]:
+def fetch_all_rows(cursor: sqlite3.Cursor) -> list[sqlite3.Row]:
     try:
         result = cast(object, cursor.fetchall())
     finally:
@@ -2180,7 +2182,7 @@ def _optional_uint32(value: object) -> int | None:
     return None if value is None else _uint32(_int_value(value), "stored uint32")
 
 
-def _chunk_limit(value: int) -> int:
+def validate_chunk_limit(value: int) -> int:
     if type(value) is not int or not 1 <= value <= MAX_CHUNK_LIMIT:
         raise InternalAudioStoreError("chunk limit is invalid")
     return value

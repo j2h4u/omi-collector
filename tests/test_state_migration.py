@@ -27,8 +27,8 @@ from omi_collector.config import ReadyConfig
 from omi_collector.state_migration import (
     InternalAudioCutoverRequiredError,
     StateMigrationError,
-    _validate_current,
     open_runtime_state,
+    validate_current_state,
 )
 from omi_collector.storage_layout import StorageLayout, load_operator_config
 
@@ -423,7 +423,7 @@ def test_runtime_schema_validation_does_not_scan_retained_audio(tmp_path: Path) 
     statements: list[str] = []
     with closing(sqlite3.connect(db.path)) as connection:
         connection.set_trace_callback(statements.append)
-        _validate_current(connection)
+        validate_current_state(connection)
     assert statements
     assert all("quick_check" not in statement.lower() for statement in statements)
     assert all(
@@ -444,8 +444,8 @@ def test_canonical_validation_uses_bounded_mode_specific_timeout(
         timeouts.append(timeout)
         return connect(database, uri=uri, timeout=timeout)
 
-    monkeypatch.setattr(state_migration, "_validate_current", lambda _connection: None)
-    monkeypatch.setattr(state_migration, "_assert_private_audio_gone", lambda _layout, _connection: None)
+    monkeypatch.setattr(state_migration, "validate_current_state", lambda _connection: None)
+    monkeypatch.setattr(state_migration, "assert_private_audio_removed", lambda _layout, _connection: None)
     monkeypatch.setattr(sqlite3, "connect", track_timeout)
 
     state_migration._validate_canonical(layout, read_only=read_only)

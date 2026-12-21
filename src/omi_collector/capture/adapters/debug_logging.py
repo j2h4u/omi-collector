@@ -23,7 +23,7 @@ from omi_collector.json_type_guards import is_sequence as _is_sequence
 
 from ...config import DEFAULT_CONFIG, DebugLogConfig
 from .runtime_status_projection import (
-    _runtime_fields,
+    runtime_fields,
     validate_runtime_event,
 )
 
@@ -421,7 +421,7 @@ def _emit_debug_event(
     if isinstance(sink, weakref.WeakMethod):
         sink = cast(weakref.ReferenceType[object], sink)()
     if event == "ble_link_status":
-        safe = _runtime_fields(event, fields)
+        safe = runtime_fields(event, fields)
         with suppress(Exception):
             validate_runtime_event({"event": event, "fields": safe, "timestamp": datetime.now(UTC).isoformat()})
             logging.getLogger("omi_collector.ble_link_status").info(
@@ -432,7 +432,7 @@ def _emit_debug_event(
         try:
             runtime_sink = cast(Callable[[str, dict[str, object], str], object], sink)
             accepted = runtime_sink(
-                event, _runtime_fields(event, fields), datetime.now(UTC).isoformat(timespec="microseconds")
+                event, runtime_fields(event, fields), datetime.now(UTC).isoformat(timespec="microseconds")
             )
         except Exception:  # noqa: BLE001 - diagnostics cannot interrupt capture
             accepted = False

@@ -30,7 +30,7 @@ _SHARED_BUNDLE_DIRECTORY_MODE: Final = 0o770
 _UNKNOWN_OPERATION: Final = "unknown"
 
 
-def _never_defer() -> bool:
+def never_defer() -> bool:
     return False
 
 

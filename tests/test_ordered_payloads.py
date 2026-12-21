@@ -64,7 +64,7 @@ def _retain(store: InternalAudioStore, db: StateDB, source_id: str, start: int) 
 def established_predecessor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ordered_payloads,
-        "_latest_numbered_predecessor",
+        "latest_numbered_predecessor",
         lambda *_: ordered_payloads.OrderedPredecessor("f" * 64, "d" * 32, "e" * 64, 100, 444),
     )
     monkeypatch.setattr(ordered_payloads, "completed_physical_originals", lambda *_: frozenset())

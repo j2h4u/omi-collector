@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.8](https://github.com/j2h4u/omi-collector/compare/v1.2.7...v1.2.8) (2026-12-21)
+
+
+### Tests
+
+* remove source-scanning private import test ([#420](https://github.com/j2h4u/omi-collector/issues/420)) ([2dc06aa](https://github.com/j2h4u/omi-collector/commit/2dc06aaac70c294973ec717d09abb2d5ee409a0e))
+
 ## [1.2.7](https://github.com/j2h4u/omi-collector/compare/v1.2.6...v1.2.7) (2026-12-21)
 
 

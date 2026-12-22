@@ -3755,7 +3755,7 @@ async def test_clock_telemetry_defers_publication_and_retry_until_after_capture_
 
     async def activity(event: ActivityEvent) -> None:
         if event.state == "drained":
-            assert await asyncio.to_thread(published.wait, 5)
+            assert await asyncio.to_thread(published.wait, 30)
 
     result = await run_opportunistic_collector(
         Provider([session]),

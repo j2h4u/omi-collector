@@ -336,28 +336,38 @@ def test_owner_control_read_deadline_is_absolute_during_slow_drip(
     _job, server = control_job
     pause_calls: list[bool] = []
     server.pause_requester = lambda: pause_calls.append(True) or True
-    monkeypatch.setattr(mutation_scope, "CONTROL_READ_SECONDS", 0.3)
+    monkeypatch.setattr(mutation_scope, "CONTROL_READ_SECONDS", 1.0)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(2)
+    client.settimeout(5)
     client.connect(str(server.socket_path))
     client.sendall(b'{"token":')
 
+    response_received = threading.Event()
+    stop_drip = threading.Event()
+
     def drip() -> None:
-        threading.Event().wait(0.2)
-        with suppress(OSError):
-            client.sendall(b'"test-run-token",')
-        threading.Event().wait(0.2)
-        with suppress(OSError):
-            client.sendall(b'"action":"pause"}\n')
+        while not stop_drip.is_set() and not response_received.is_set():
+            with suppress(OSError):
+                client.sendall(b" ")
+            stop_drip.wait(0.05)
+        if response_received.is_set():
+            with suppress(OSError):
+                client.sendall(b'"test-run-token","action":"pause"}\n')
 
     dripper = threading.Thread(target=drip)
     dripper.start()
-    response = client.recv(mutation_scope.MAX_CONTROL_BYTES)
-    dripper.join(timeout=2)
-
-    assert b'"ok": false' in response
-    assert pause_calls == []
-    client.close()
+    try:
+        response = client.recv(mutation_scope.MAX_CONTROL_BYTES)
+        response_received.set()
+        assert b'"ok": false' in response
+        assert b"read timed out" in response
+        assert pause_calls == []
+    finally:
+        stop_drip.set()
+        with suppress(OSError):
+            client.shutdown(socket.SHUT_RDWR)
+        client.close()
+        dripper.join()
 
 
 def test_owner_control_caps_concurrent_silent_clients(

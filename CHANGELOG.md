@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.10](https://github.com/j2h4u/omi-collector/compare/v1.2.9...v1.2.10) (2026-12-22)
+
+
+### Tests
+
+* relax timing-sensitive waits so busy hosts do not fail them ([54c3120](https://github.com/j2h4u/omi-collector/commit/54c312028df13d944e4580a6e08e5ce3ceb0149d))
+
 ## [1.2.9](https://github.com/j2h4u/omi-collector/compare/v1.2.8...v1.2.9) (2026-12-21)
 
 

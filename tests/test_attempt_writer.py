@@ -6,7 +6,6 @@ import asyncio
 import multiprocessing
 import os
 import threading
-import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import FrozenInstanceError, dataclass, field
@@ -46,6 +45,7 @@ class FakeTarget:
     calls: list[tuple[str, int, bytes | object]] = field(default_factory=list)
     thread_ids: set[int] = field(default_factory=set)
     append_started: threading.Event = field(default_factory=threading.Event)
+    append_finished: threading.Event = field(default_factory=threading.Event)
     release_append: threading.Event = field(default_factory=threading.Event)
     block_append: bool = False
     fail_append: bool = False
@@ -55,6 +55,7 @@ class FakeTarget:
     fail_read_begin_after_block: bool = False
     release_read_begin: threading.Event = field(default_factory=threading.Event)
     read_begin_started: threading.Event = field(default_factory=threading.Event)
+    read_begin_finished: threading.Event = field(default_factory=threading.Event)
     block_prepare: bool = False
     release_prepare: threading.Event = field(default_factory=threading.Event)
     prepare_started: threading.Event = field(default_factory=threading.Event)
@@ -95,7 +96,8 @@ class FakeTarget:
         if self.fail_read_begin:
             raise OSError("read begin failed")
         if self.block_read_begin:
-            self.release_read_begin.wait(5)
+            self.release_read_begin.wait(30)
+        self.read_begin_finished.set()
         if self.fail_read_begin_after_block:
             raise OSError("read begin failed after close")
         return notice
@@ -112,7 +114,8 @@ class FakeTarget:
         if self.fail_append:
             raise OSError("disk full")
         if self.block_append:
-            self.release_append.wait(5)
+            self.release_append.wait(30)
+        self.append_finished.set()
         if self.fail_append_after_block:
             raise OSError("disk full after append barrier")
         return None
@@ -564,10 +567,9 @@ async def _test_submit_read_begin_is_nonblocking_and_orders_data() -> None:
     ) as writer:
         await writer.start()
         target.block_read_begin = True
-        began = time.monotonic()
         future = writer.submit_read_begin("queued")
-        elapsed = time.monotonic() - began
-        assert elapsed < 0.05
+        assert target.read_begin_started.wait(30)
+        assert not target.read_begin_finished.is_set()
         assert not future.done()
         writer.publish(RECORD_SIZE)
         await asyncio.sleep(0.01)
@@ -675,12 +677,10 @@ async def _test_publish_is_nonblocking_while_target_append_is_slow() -> None:
         task = asyncio.create_task(tick())
         assert writer.publish(RECORD_SIZE)
         assert target.append_started.wait(1)
-        began = time.monotonic()
         for high_water in range(2, 11):
             assert writer.publish(high_water * RECORD_SIZE)
-        elapsed = time.monotonic() - began
+        assert not target.append_finished.is_set()
         await task
-        assert elapsed < 0.05
         assert heartbeat == 8
         target.release_append.set()
         await writer.close()

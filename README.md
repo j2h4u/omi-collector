@@ -178,9 +178,13 @@ observations with no gap of 10 seconds or more before GATT opens. To tune it,
 set both optional flat keys `presence_arrival_stability_seconds` and
 `presence_arrival_max_gap_seconds`; they are omitted from the example because
 the defaults are suitable for most installations.
-Searching keeps one continuous discovery session and stops it only before a
-GATT attempt, because every BlueZ discovery stop risks a rejected stop that
-leaves `bluetoothd` reporting discovery with nothing scanning.
+Searching duty-cycles its discovery session with a 25 second scan window and
+a 35 second pause, and also stops it before a GATT attempt. The window and the
+pause are `PresenceConfig` defaults; a pause of `0` keeps one continuous
+session. Neither is a `config.toml` key. Every BlueZ discovery stop can be
+rejected by the kernel when its own LE window has just ended. BlueZ 5.88 and
+later treat that as stopped; on earlier releases one rejected stop leaves
+`bluetoothd` reporting discovery with nothing scanning until it is restarted.
 The optional flat key `scan_silence_seconds` defaults to `15` positive
 seconds and sets the all-device receive-fault threshold; pendant absence does
 not count as a scan fault.

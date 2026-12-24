@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.11](https://github.com/j2h4u/omi-collector/compare/v1.2.10...v1.2.11) (2026-12-24)
+
+
+### Documentation
+
+* describe duty-cycled scanning and the rejected-stop hazard ([#427](https://github.com/j2h4u/omi-collector/issues/427)) ([b219b92](https://github.com/j2h4u/omi-collector/commit/b219b9248a69dc9d76e635abe258f1f9eaceaec1))
+
 ## [1.2.10](https://github.com/j2h4u/omi-collector/compare/v1.2.9...v1.2.10) (2026-12-22)
 
 

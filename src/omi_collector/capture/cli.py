@@ -400,7 +400,6 @@ def _quality_metrics(
             release_version=package_version(),
             source_revision=source_revision_from_release_metadata(),
             config=config.observability.quality_metrics,
-            diagnostic_logger=debug_logger,
         )
         if operational_signal is not None:
             metrics.set_operational_signal(operational_signal)

@@ -158,12 +158,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "0ee414e2e5814fa51e1acf5f086520ca2be3f50a7fd21bab3a26c37c1507a54d",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:114-148."
-    },
-    {
-      "detector": "jscpd",
       "identity": "0fa3bf80f9d6d2e9cb72990fafc8ce9bcb40e8f6ed73c2372f2de876dbb08d60",
       "count": 1,
       "reason": "Publication lifecycle signals and recovery inspection have different effects and return types."
@@ -179,6 +173,12 @@
       "identity": "1170e01d3d67bfa2965900abf2db860a04b2900ca343e7b645fae06f9396d077",
       "count": 1,
       "reason": "Structural protocol declarations in ports.py describe different durable prefix and seal capabilities; repeated @property lines are interface contracts with no duplicated execution. Reviewed pair: src/omi_collector/capture/application/ports.py:40-52 ~ src/omi_collector/capture/application/ports.py:75-88."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "120961e37610bbfebc3b0f103f17d68cf2ae31e5aacb53a82c4825a0cef6edc5",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:89-123."
     },
     {
       "detector": "jscpd",
@@ -350,6 +350,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "2c5ba5cca6d155b3581ae2f377e93dd067a2d1fc17249078a991409079101ed3",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-427 ~ src/omi_collector/capture/adapters/debug_logging.py:159-184."
+    },
+    {
+      "detector": "jscpd",
       "identity": "2c5e9f0fe3254c094fa7b6bcbefe59c9587ccb67222e7691ebaaea7a5cd8f062",
       "count": 1,
       "reason": "Device info requires confirmation and GATT communication while metrics reads the local ledger; similar CLI signatures have different effects. Reviewed pair: src/omi_collector/cli.py:715-724 ~ src/omi_collector/cli.py:993-1000."
@@ -470,12 +476,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "430a66fd25cc01d90825e8fe936afd6f9f6732d38d07ad0e6562c2e4fc60a88c",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "4320d7dbc927531805c4e0e87215d00e98d68033a9f3b6eec253cbea163a727f",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:205-239."
@@ -548,6 +548,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "4a1da560abd7cf2e718edd20abc3e3b6c9fa1b95d15c274e59ed1d16c0331ae0",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:129-163."
+    },
+    {
+      "detector": "jscpd",
       "identity": "4aa897da625c8b034ca40fe0563a3136d78e9324213704f393a5074552586e94",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:398-437 ~ src/omi_collector/capture/application/collector.py:857-887."
@@ -563,12 +569,6 @@
       "identity": "4f2b74e0f7bdcdf54e5e4f9220415afc3adb1c069a8bd84d463cf6f4bf6be562",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "4faf5b24f08f065a1db3680c9934b7f851215a10e6026a35df1694f075798b5a",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:104-138."
     },
     {
       "detector": "jscpd",
@@ -668,9 +668,9 @@
     },
     {
       "detector": "jscpd",
-      "identity": "6336cda36f447aaf83efd775307b69f3b6931e5ec417549942e1d753a4ae86bb",
+      "identity": "6363c5358bb307e23b80d2427fe469a6b7cf3627607c7c808e26dada485944fb",
       "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:94-128."
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:79-113."
     },
     {
       "detector": "jscpd",
@@ -713,12 +713,6 @@
       "identity": "689ad256b641d99c377656ea1d16396f4bdea8b7afc385dd75a36310aff1cc50",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "69fff8c5b39a1600c417bfc650453f689dc7f7ea75b805c849d5a54822c737a6",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:124-158."
     },
     {
       "detector": "jscpd",
@@ -842,6 +836,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "8060859a8c542c3cc2d217b94d60f5276d1aef77b47c402ff6e19419a04bfd4d",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:119-153."
+    },
+    {
+      "detector": "jscpd",
       "identity": "812a15b892690b97a1a5d9a650a2a2bce5e5baec4fb5b148c429a9f1fa7b6582",
       "count": 1,
       "reason": "Quarantine inspect entries distinguish evidence states and their recovery actions."
@@ -860,6 +860,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "83604be740d750062bc9d8b0c099132d5bf942532635373f81b7de17387841ec",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:109-143."
+    },
+    {
+      "detector": "jscpd",
       "identity": "83bb6943ba32210ca63955faee264938decb268ac74c1a2a4d1b75a3e6af4d87",
       "count": 1,
       "reason": "Explicit state/event/directive declarations and enum members represent different writer, presence, visit, batch, source-audio and quarantine automata. Type identity and enum values are the dispatch contract; shape reuse must not merge these state spaces. Reviewed pair: src/omi_collector/capture/application/batch_machine.py:55-74 ~ src/omi_collector/capture/domain/quarantine_machine.py:10-29."
@@ -869,6 +875,12 @@
       "identity": "8692bbefdc636ea45d5c1203fd4ccc9f786ec7a882d5eacd246015c31011438b",
       "count": 1,
       "reason": "Submitted and written progress expose separately locked producer and worker counters and protocol aliases."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "869c8b7d55d418a2f2a3d6109cd9a5b914ff20a44c8f39ddbf6041e43cedc57d",
+      "count": 1,
+      "reason": "Two declarative tables that share only the shape of a tuple of string literals: the journal code and field allowlists in debug_logging.py and the runtime status field schema in runtime_status_projection.py. The entries are independent data with no shared contract. Reviewed pair: src/omi_collector/capture/adapters/debug_logging.py:33-202 ~ src/omi_collector/capture/adapters/runtime_status_projection.py:16-175."
     },
     {
       "detector": "jscpd",
@@ -938,12 +950,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "8e8a12607ca708ef236a3133f6256f8400898158db26f2c037b5db9c154a72ab",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:44-78."
-    },
-    {
-      "detector": "jscpd",
       "identity": "90001ee61fe4cbcf502b2fb5769b42bf2636f69d4b7f958097ef01e0e0fb8147",
       "count": 1,
       "reason": "Recovery table maps distinct quarantine evidence to distinct states and actions."
@@ -1001,12 +1007,6 @@
       "identity": "9b510a2345abe1082a9b51b8d4ff70d8b5ca6bd60540e4126be8c4c46949e530",
       "count": 1,
       "reason": "Protocol signatures mirror concrete pending-prefix closure methods by design; orphan-draft versus pending-prefix closure have distinct lease/scheduler semantics. Interface declarations and implementations must remain separate. Reviewed pair: src/omi_collector/capture/adapters/staging_store.py:564-570 ~ src/omi_collector/capture/adapters/staging_store.py:601-607."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "9c19422ff3a02800c9e45508688d4bbfaf9e737752678cea17e3d64aadbe8948",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:34-68."
     },
     {
       "detector": "jscpd",
@@ -1082,12 +1082,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "a830ce44639d7dc6557efce5156145b4a7ab41b4f293c1dc33269ca3cbf38945",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:74-108."
-    },
-    {
-      "detector": "jscpd",
       "identity": "a84efe32536158c08b18ab173f797d4679d8382e5ec481d68d4c47cd3c78aa9e",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -1133,12 +1127,6 @@
       "identity": "acd3fd83fba069760c05367c7ac602f9ead855fb5b80b84223f78622b5db502a",
       "count": 1,
       "reason": "Explicit state/event/directive declarations and enum members represent different writer, presence, visit, batch, source-audio and quarantine automata. Type identity and enum values are the dispatch contract; shape reuse must not merge these state spaces. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:14-48 ~ src/omi_collector/capture/application/visit_machine.py:19-38."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "ad30fd0e842acc8a8868f4c78d39648e6f10d192e03d9a2ae04bf965bc0f2839",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:64-98."
     },
     {
       "detector": "jscpd",
@@ -1220,6 +1208,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "bbb9a8b8280ca548f1edd00db7e22147820cead36cf39d78e40b6c317fd992ce",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:69-103."
+    },
+    {
+      "detector": "jscpd",
       "identity": "bbc46b4da5919bf94336800fa01ddcbe45434e84e2806e2863ba62f47dc90ef5",
       "count": 1,
       "reason": "The same time fields are explicitly serialized inside two distinct canonical/hash envelopes: durable frontier state and per-record frozen projection. Preserve the envelopes and hash domain; this small field projection does not justify a new public serialization abstraction. Reviewed pair: src/omi_collector/capture/adapters/ready_bundles.py:2263-2272 ~ src/omi_collector/capture/adapters/ready_bundles.py:2345-2354."
@@ -1280,6 +1274,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "c7a88d427fe55a04288037b5113c01d17b8b3b45bb79a3d310032f68b76c058c",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:139-173."
+    },
+    {
+      "detector": "jscpd",
       "identity": "c8f0cddadc9bf0e338f38d1fcf51db625a3a2a72b69cdfe088f3c17c6857647c",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:215-249."
@@ -1289,6 +1289,12 @@
       "identity": "c8f39142d6536c8f9872ba480e69225a67a05e6b8a2edb5a5d437614bb847e95",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-435 ~ src/omi_collector/capture/adapters/attempt_writer_machine.py:403-436."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ca61795d0b8833ab346f3fa0653192db4a6df831df8693c26d49dcd11c6cd563",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:49-83."
     },
     {
       "detector": "jscpd",
@@ -1325,6 +1331,12 @@
       "identity": "ce68fa8be4154ad1eccf974a00906f3d291c26b2d78460def2c17916dba82d34",
       "count": 1,
       "reason": "Audio state handlers enforce different admissible source phases and event guards for data, barriers, terminalization, conflict, custody and retirement. Their result construction is shared through AudioDecision; preserve the explicit independent transition rules. Reviewed pair: src/omi_collector/capture/domain/internal_audio_machine.py:199-206 ~ src/omi_collector/capture/domain/internal_audio_machine.py:282-289."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ce81f863a36165c8af82f753dcc440ea94d655d9781a12b4232e71ed010fdcf8",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:99-133."
     },
     {
       "detector": "jscpd",
@@ -1373,12 +1385,6 @@
       "identity": "d59b5a7e2919a26f6210d5d7897e6ffadefe76c643882cc18cd3f4700759262d",
       "count": 1,
       "reason": "Configuration models validate different domains, ranges, tuple values, paths, capacities and telemetry policies; the metric/status records are separate schemas. Existing primitive validators already centralize repeated elementary checks, so retain explicit field-specific constraints. Reviewed pair: src/omi_collector/config.py:223-230 ~ src/omi_collector/config.py:89-96."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "d5a535d9594d290f50a1407ac867591bbd6f9a668a850d93ad2c00938cdb73d2",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:84-118."
     },
     {
       "detector": "jscpd",
@@ -1478,12 +1484,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "e0cc8808a9d277dc08a1d1a3f7cc88e07ef4d03935e3574e527c4a1d4bef0149",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:134-168."
-    },
-    {
-      "detector": "jscpd",
       "identity": "e126187992301ee312630f1fdab410a78ebe4310ac96fa6d4454f2a91c2ba6a9",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-429 ~ src/omi_collector/capture/adapters/debug_logging.py:235-262."
@@ -1496,12 +1496,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "e3ed6d7c003f1bcb765a2f4aa302215fb811aea1c6260274602389d8f89b5d85",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:54-88."
-    },
-    {
-      "detector": "jscpd",
       "identity": "e3fb1a39737762b49b3f4dd599752a30ef5306dd5c2e7a64365e9cf7ae355297",
       "count": 1,
       "reason": "The reported models and as_dict methods encode separate PHY outcomes, connection parameters, loss facts, lock context, quality events and status/lifetime aggregates. Explicit schema keys and units are public contracts; do not combine them because normalized field assignments look alike. Reviewed pair: src/omi_collector/capture/application/quality_metrics.py:162-171 ~ src/omi_collector/operator_status.py:84-93."
@@ -1511,12 +1505,6 @@
       "identity": "e528d552ef17bba1014376a6fa661e6ac3f943e6d29c78a0905009960e9e1125",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "e6d7014ba3ddd8e8bfb0c586c0364b0c2db2732ae02d81a21f378f8b75fb18f2",
-      "count": 1,
-      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-429 ~ src/omi_collector/capture/adapters/debug_logging.py:144-171."
     },
     {
       "detector": "jscpd",
@@ -1553,6 +1541,18 @@
       "identity": "ec8e35a7c5daa568226dccd58886677047df9b8d0ffdac791b9784a675a426fc",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ec95758af451be792c68e2ee6c8f23548bf55bcefa93f04481167df1dbb2baf7",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:59-93."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ecb13ef26b316ee45015af22f5fd6a2797f1c10f8c4ec4b825ed5586a7c0fb0c",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:39-73."
     },
     {
       "detector": "jscpd",
@@ -1619,6 +1619,12 @@
       "identity": "fc0adec913ed4b67bd784745525088c354efda0167208965274f1ea8d375904b",
       "count": 1,
       "reason": "Leg preparation persists a new generation, read bounds, and recovery candidates; interruption changes the current lifecycle and records interrupted recovery. Their SQL effects and transaction errors are distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "fdc242ceafa0c8b244e38abe30d281b40c3c68a7cd903c9def4dd4fe1a6bd2c1",
+      "count": 1,
+      "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/attempt_writer_machine.py:402-436 ~ src/omi_collector/capture/adapters/debug_logging.py:149-183."
     },
     {
       "detector": "jscpd",

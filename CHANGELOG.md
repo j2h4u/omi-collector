@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.1](https://github.com/j2h4u/omi-collector/compare/v1.3.0...v1.3.1) (2026-12-25)
+
+
+### Fixes
+
+* **observability:** keep quality metrics warnings readable in the journal ([ae3c34a](https://github.com/j2h4u/omi-collector/commit/ae3c34a4cca282cd7f18a7e712672993cae1fca0))
+* **presence:** evaluate scan silence while an incident write retry is pending ([ae3c34a](https://github.com/j2h4u/omi-collector/commit/ae3c34a4cca282cd7f18a7e712672993cae1fca0))
+* **presence:** keep a cancellation that arrives during a failing owned incident write ([ae3c34a](https://github.com/j2h4u/omi-collector/commit/ae3c34a4cca282cd7f18a7e712672993cae1fca0))
+
+
+### Tests
+
+* keep the mutation-scope socket directory short enough for a Unix socket ([ae3c34a](https://github.com/j2h4u/omi-collector/commit/ae3c34a4cca282cd7f18a7e712672993cae1fca0))
+* wait for publication readiness without a 2 s wall-clock bound ([ae3c34a](https://github.com/j2h4u/omi-collector/commit/ae3c34a4cca282cd7f18a7e712672993cae1fca0))
+
 ## [1.3.0](https://github.com/j2h4u/omi-collector/compare/v1.2.13...v1.3.0) (2026-12-25)
 
 

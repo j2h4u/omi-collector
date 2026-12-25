@@ -4,11 +4,13 @@ import errno
 import fcntl
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Generator
@@ -148,12 +150,17 @@ def test_receive_request_does_not_overread_the_size_limit() -> None:
     assert connection.consumed == mutation_scope.MAX_CONTROL_BYTES
 
 
-def test_remove_stale_socket_refuses_to_unlink_a_replaced_endpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    socket_directory = tmp_path / "control"
-    socket_directory.mkdir(mode=0o700)
-    socket_directory.chmod(0o700)
+def test_remove_stale_socket_refuses_to_unlink_a_replaced_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A Unix socket path is limited to 107 bytes and pytest's temporary tree can be longer than
+    # that, so the directory stays short under /tmp, as the production control socket does.
+    socket_directory = Path(tempfile.mkdtemp(prefix="omi-mutation-stale-", dir="/tmp"))
+    try:
+        _refuse_replaced_stale_endpoint(monkeypatch, socket_directory)
+    finally:
+        shutil.rmtree(socket_directory, ignore_errors=True)
+
+
+def _refuse_replaced_stale_endpoint(monkeypatch: pytest.MonkeyPatch, socket_directory: Path) -> None:
     monkeypatch.setattr(mutation_scope, "SOCKET_DIRECTORY", socket_directory)
     socket_path = socket_directory / "stale.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale_socket:

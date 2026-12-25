@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import gc
 import logging
 import subprocess
@@ -32,6 +33,24 @@ from omi_collector.capture.adapters.runtime_status_projection import (
     write_runtime_status_event,
 )
 from omi_collector.config import DEFAULT_CONFIG, DebugLogConfig
+
+
+def test_every_emitted_event_code_renders_in_the_journal() -> None:
+    package_root = Path(debug_logging.__file__).parents[2]
+    names: set[str] = set()
+    for path in package_root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            function = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if function not in {"debug_event", "debug_exception"}:
+                continue
+            argument = node.args[0]
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                names.add(argument.value)
+
+    assert len(names) > 30
+    assert sorted(name for name in names if debug_logging._journal_code(name) == "<omitted>") == []
 
 
 def test_safe_exception_summary_keeps_tail_frames_and_omits_exception_data() -> None:

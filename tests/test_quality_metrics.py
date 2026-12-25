@@ -9,7 +9,9 @@ from threading import Event, Thread
 
 import pytest
 
+from omi_collector.capture import cli as device_cli
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
+from omi_collector.capture.adapters.debug_logging import close_debug_logging, configure_debug_logging
 from omi_collector.capture.adapters.opportunistic_runtime import create_quality_metrics_owned
 from omi_collector.capture.adapters.quality_metrics import (
     QualityMetricsError,
@@ -24,6 +26,7 @@ from omi_collector.capture.application.quality_metrics import ClockCorrectionMet
 from omi_collector.capture.application.storage_fault import FatalInternalAudioStorageError
 from omi_collector.capture.domain.operational_status_machine import OperationalSignal
 from omi_collector.config import QualityMetricsConfig
+from staging_test_factory import StagingStore
 
 
 def _database(tmp_path: Path) -> StateDB:
@@ -95,6 +98,30 @@ def test_database_failure_signals_quality_block(
     assert OperationalSignal.BLOCK in signals
     assert "quality metrics write_failed" in caplog.text
     assert writer.dropped_records == 0
+
+
+def test_quality_metrics_warning_stays_readable_through_the_production_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    staging = StagingStore(tmp_path, tmp_path / "capture")
+
+    def fail_transaction() -> None:
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(staging.state_db, "transaction", fail_transaction)
+    caplog.set_level(logging.WARNING)
+    debug_logger = configure_debug_logging(tmp_path)
+    try:
+        metrics = device_cli._quality_metrics(staging, device_cli.DEFAULT_CONFIG, debug_logger)
+        assert metrics is not None
+
+        metrics.record_sequence_loss(_loss(1))
+
+        assert metrics.close(timeout_seconds=30)
+    finally:
+        close_debug_logging(debug_logger)
+    assert "quality metrics write_failed" in caplog.text
+    assert "<omitted>" not in caplog.text
 
 
 def test_background_fatal_is_retained_and_raised_by_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

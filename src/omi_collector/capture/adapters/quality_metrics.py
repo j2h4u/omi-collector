@@ -28,6 +28,8 @@ from ..domain.ring_protocol import RECORD_SIZE
 from .collector_state_db import StateDB, StateDBError, StateKind, StateTransaction
 from .runtime_status_projection import validate_runtime_event, write_runtime_status_event
 
+_LOGGER = logging.getLogger(__name__)
+
 _SCHEMA_VERSION = 2
 _REVISION = re.compile(r"[0-9a-f]{40,64}")
 _SOURCE_REVISION = re.compile(r"[0-9a-f]{12}\Z")
@@ -112,7 +114,6 @@ class SQLiteQualityMetrics(QualityMetricsPort):
         release_version: str,
         source_revision: str | None = None,
         config: QualityMetricsConfig = DEFAULT_CONFIG.observability.quality_metrics,
-        diagnostic_logger: logging.Logger | None = None,
     ) -> None:
         self._db = state_db
         self._max_bytes = config.max_bytes * (config.backup_count + 1)
@@ -128,7 +129,6 @@ class SQLiteQualityMetrics(QualityMetricsPort):
         self._block_pending = False
         self._dropped_records = 0
         self._shutdown_timeout = config.shutdown_join_seconds
-        self._logger = diagnostic_logger or logging.getLogger(__name__)
         self._operational_signal: Callable[[OperationalSignal], None] | None = None
         self._fatal_callback: Callable[[FatalInternalAudioStorageError], None] | None = None
         self._fatal_error: FatalInternalAudioStorageError | None = None
@@ -315,11 +315,12 @@ class SQLiteQualityMetrics(QualityMetricsPort):
                     continue
 
     def _diagnose(self, event: str, error: BaseException | None = None) -> None:
+        # A plain warning must never go through the redacting debug logger: it would be omitted.
         try:
             if error is None:
-                self._logger.warning("quality metrics %s", event)
+                _LOGGER.warning("quality metrics %s", event)
             else:
-                self._logger.warning("quality metrics %s: %s", event, error)
+                _LOGGER.warning("quality metrics %s: %s", event, error)
         except Exception:  # noqa: BLE001 - diagnostics must not affect collection
             return
 

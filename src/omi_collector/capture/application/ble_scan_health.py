@@ -116,9 +116,11 @@ class ScanHealthMonitor:
 
     @property
     def next_deadline(self) -> float | None:
-        """Return the next retry or active scan's all-device silence deadline."""
-        if self._retry_at is not None:
-            return self._retry_at
+        """Return the earliest of a pending incident-write retry and the active scan's silence deadline."""
+        deadlines = [deadline for deadline in (self._retry_at, self._silence_deadline()) if deadline is not None]
+        return min(deadlines) if deadlines else None
+
+    def _silence_deadline(self) -> float | None:
         if self._failure_latched or self._started_at is None:
             return None
         baseline = self._last_callback_at if self._last_callback_at is not None else self._started_at
@@ -227,23 +229,21 @@ class ScanHealthMonitor:
         await self._attempt_persistence()
 
     async def check_deadline(self, now: float | None = None) -> ScanDeadline | None:
-        """Report a reached deadline: a retried incident write, silence, or a fresh silence episode."""
+        """Report a reached deadline: a fresh silence episode ahead of a due incident-write retry."""
         current = self._clock() if now is None else now
-        if self._retry_at is not None:
-            if current < self._retry_at:
-                return None
+        retried = self._retry_at is not None and self._retry_at <= current
+        if retried:
             await self._attempt_persistence(current)
-            return ScanDeadline.RETRY
-        deadline = self.next_deadline
+        silence = self._silence_deadline()
         generation = self._generation
-        if deadline is None or generation is None or current < deadline:
-            return None
-        fresh_episode = self._start_open(generation, "scan_silence", None)
-        await self._attempt_persistence()
-        # Radio that returned while the incident was written proves the scanner alive.
-        if fresh_episode and self._silence_episode_open:
-            return ScanDeadline.RECYCLE
-        return ScanDeadline.SILENCE
+        if silence is not None and generation is not None and current >= silence:
+            fresh_episode = self._start_open(generation, "scan_silence", None)
+            await self._attempt_persistence()
+            # Radio that returned while the incident was written proves the scanner alive.
+            if fresh_episode and self._silence_episode_open:
+                return ScanDeadline.RECYCLE
+            return ScanDeadline.SILENCE
+        return ScanDeadline.RETRY if retried else None
 
     def _start_open(
         self,
@@ -287,6 +287,8 @@ class ScanHealthMonitor:
         current = self._clock() if now is None else now
         if self._retry_at is not None and current < self._retry_at:
             return
+        task = asyncio.current_task()
+        cancellations = task.cancelling() if task is not None else 0
         try:
             if self._open_context is not None:
                 await self._sink.open(self._open_context)
@@ -310,6 +312,10 @@ class ScanHealthMonitor:
                 self._retry_delay,
             )
             self._retry_delay = min(self._retry_delay * 2, 30.0)
+            if task is not None and task.cancelling() > cancellations:
+                # An owned write settles with its own error, which outranks the cancellation that
+                # arrived meanwhile; the failure is kept above, and the cancellation is delivered too.
+                raise asyncio.CancelledError from None
 
     async def _resolve_pending(self, generation: int) -> None:
         try:

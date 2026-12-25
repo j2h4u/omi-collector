@@ -38,6 +38,10 @@ from omi_collector.capture.domain.ring_protocol import DoneNotification, ReadBeg
 from staging_test_factory import StagingStore
 from test_publication_fsm import _store
 
+# Publication does real file I/O in worker threads, so on a loaded host a hook can take longer
+# than a few seconds to be reached. Wait for the observable fact; pytest-timeout catches a hang.
+_READINESS_WAIT_SECONDS = 30.0
+
 
 def _record(sequence: int) -> bytes:
     return sequence.to_bytes(4, "big") + bytes((2, 8, sequence % 256)) + bytes(AUDIO_RECORD_SIZE - 7)
@@ -98,7 +102,7 @@ def _patch_finalize_to_pause(monkeypatch: pytest.MonkeyPatch, entered: Event, re
         outcome = original(*args, **kwargs)
         calls[0] += 1
         entered.set()
-        if not release.wait(5):
+        if not release.wait(_READINESS_WAIT_SECONDS):
             raise AssertionError("test did not release the in-flight publication")
         return outcome
 
@@ -359,7 +363,7 @@ def test_checkpoint_access_denial_is_diagnostic_and_ack_retry_self_heals(
         assert published.path.exists()
 
         deny_checkpoint[0] = False
-        assert await asyncio.to_thread(retry_completed.wait, 2)
+        assert await asyncio.to_thread(retry_completed.wait, _READINESS_WAIT_SECONDS), "retry did not complete"
         await maintenance.close()
 
     asyncio.run(scenario())
@@ -608,7 +612,7 @@ async def _exercise_shutdown(scenario: _ShutdownScenario) -> None:
     background = maintenance._publication_retry_task
     assert background is not None
     try:
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, _READINESS_WAIT_SECONDS), "publication did not reach finalize"
         reads_at_shutdown = tuple(counts)
         assert calls == [1]
         closing = asyncio.create_task(maintenance.close())

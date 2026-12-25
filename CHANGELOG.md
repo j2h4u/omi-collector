@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/j2h4u/omi-collector/compare/v1.2.13...v1.3.0) (2026-12-25)
+
+
+### Features
+
+* **presence:** make the scan cadence configurable and scan continuously by default ([#434](https://github.com/j2h4u/omi-collector/issues/434)) ([be23366](https://github.com/j2h4u/omi-collector/commit/be23366f5aee6227b5f2362676d17a553993f92f))
+
 ## [1.2.13](https://github.com/j2h4u/omi-collector/compare/v1.2.12...v1.2.13) (2026-12-25)
 
 

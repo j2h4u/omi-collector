@@ -18,7 +18,7 @@ from typing import Literal, Protocol, cast
 
 from ...config import DEFAULT_CONFIG
 from . import presence_machine as machine
-from .ble_scan_health import ScanHealthMonitor, ScanRadioActivity
+from .ble_scan_health import ScanDeadline, ScanHealthMonitor, ScanRadioActivity
 from .error_chain import error_chain_message
 from .storage_fault import FatalInternalAudioStorageError
 
@@ -281,9 +281,7 @@ class PresenceScheduler:
             advertisement = self._next_advertisement()
             if advertisement is not None:
                 return await self._handle_advertisement(advertisement)
-            if self._scan_health is not None:
-                await self._scan_health.check_deadline(self._clock())
-            if await self._handle_duty_cycle_timer():
+            if await self._restart_silent_scan_or_pause():
                 return None
             if self._clock() < deadline:
                 return None
@@ -293,7 +291,15 @@ class PresenceScheduler:
             await _cancel_task(timer_task)
             await _cancel_task(changed_task)
 
-    async def _handle_duty_cycle_timer(self) -> bool:
+    async def _restart_silent_scan_or_pause(self) -> bool:
+        """Restart a silent discovery session or apply the duty-cycle pause; report whether either happened."""
+        if self._scan_health is not None:
+            deadline = await self._scan_health.check_deadline(self._clock())
+            # A live arrival keeps its scanner, exactly as it keeps the duty-cycle window open.
+            if deadline is ScanDeadline.RECYCLE and not self._has_live_arrival():
+                _LOGGER.warning("restarting the discovery session after all-device scan silence")
+                await self._stop_scan()
+                return True
         if await self._pause_if_window_due():
             return True
         if self._scan_pause_until is not None and self._clock() >= self._scan_pause_until:

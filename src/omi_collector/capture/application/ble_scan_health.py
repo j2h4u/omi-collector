@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from enum import Enum, auto
 from math import isfinite
 from typing import Literal, Protocol
 
@@ -23,6 +24,17 @@ class ScanRadioActivity:
     """One scanner callback, regardless of whether it matches the pendant."""
 
     observed_at: float
+
+
+class ScanDeadline(Enum):
+    """What a reached scan-health deadline means for the scanner owner."""
+
+    # A pending incident write was retried; the scanner is left alone.
+    RETRY = auto()
+    # Silence of an episode that was already answered; the scanner is left alone.
+    SILENCE = auto()
+    # A fresh silence episode: the discovery session should be restarted once.
+    RECYCLE = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +73,7 @@ class ScanIncidentSink(Protocol):
 
 
 class ScanHealthMonitor:
-    """Detect sustained all-device scan silence without restarting BLE."""
+    """Detect sustained all-device scan silence and report what the scanner owner should do."""
 
     def __init__(
         self,
@@ -98,6 +110,7 @@ class ScanHealthMonitor:
         self._callback_count = 0
         self._failure_latched = False
         self._failure_at: float | None = None
+        self._silence_episode_open = False
         self._persistence_lock = asyncio.Lock()
         self._resolving = False
 
@@ -196,6 +209,8 @@ class ScanHealthMonitor:
             self._diagnostics.healthy(generation)
         if self._failure_at is not None and at <= self._failure_at:
             return False
+        # A packet newer than the last failure ends the silence episode.
+        self._silence_episode_open = False
         if self._incident_active or self._incident_state_unknown or self._open_context is not None:
             if self._resolution_pending:
                 return False
@@ -211,33 +226,40 @@ class ScanHealthMonitor:
         """Persist the single pending recovery transition, when needed."""
         await self._attempt_persistence()
 
-    async def check_deadline(self, now: float | None = None) -> bool:
-        """Open or retry one incident when its monotonic deadline is reached."""
+    async def check_deadline(self, now: float | None = None) -> ScanDeadline | None:
+        """Report a reached deadline: a retried incident write, silence, or a fresh silence episode."""
         current = self._clock() if now is None else now
         if self._retry_at is not None:
             if current < self._retry_at:
-                return False
+                return None
             await self._attempt_persistence(current)
-            return True
+            return ScanDeadline.RETRY
         deadline = self.next_deadline
         generation = self._generation
         if deadline is None or generation is None or current < deadline:
-            return False
-        self._start_open(generation, "scan_silence", None)
+            return None
+        fresh_episode = self._start_open(generation, "scan_silence", None)
         await self._attempt_persistence()
-        return True
+        # Radio that returned while the incident was written proves the scanner alive.
+        if fresh_episode and self._silence_episode_open:
+            return ScanDeadline.RECYCLE
+        return ScanDeadline.SILENCE
 
     def _start_open(
         self,
         generation: int,
         reason: Literal["scan_silence", "scan_start_failed", "scan_stop_failed"],
         error: Exception | None,
-    ) -> None:
+    ) -> bool:
+        """Open one incident context; return whether a fresh silence episode began."""
         now = self._clock()
         self._failure_at = now
         self._resolution_pending = False
         if self._failure_latched and not self._resolving:
-            return
+            return False
+        fresh_episode = reason == "scan_silence" and not self._silence_episode_open
+        if fresh_episode:
+            self._silence_episode_open = True
         if reason == "scan_silence":
             _LOGGER.warning("BLE scan %s (generation %d)", reason, generation)
         active_seconds = max(0.0, now - self._started_at) if self._started_at is not None else self._active_seconds
@@ -253,6 +275,7 @@ class ScanHealthMonitor:
         )
         self._incident_generation = generation
         self._failure_latched = True
+        return fresh_episode
 
     async def _attempt_persistence(self, now: float | None = None) -> None:
         async with self._persistence_lock:

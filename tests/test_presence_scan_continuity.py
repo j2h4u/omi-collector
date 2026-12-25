@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
+
+import pytest
 
 from omi_collector.capture.application.ble_scan_health import ScanHealthMonitor, ScanIncidentContext, ScanRadioActivity
 from omi_collector.capture.application.presence import (
     PresenceAdvertisement,
     PresencePolicy,
+    PresenceScanStopError,
     PresenceScheduler,
     PresenceWake,
 )
@@ -78,17 +82,21 @@ class SilentDiagnostics:
 
 
 class IncidentSink:
-    def __init__(self) -> None:
+    def __init__(self, *, active: bool = False) -> None:
+        self.is_active = active
         self.opened: list[ScanIncidentContext] = []
+        self.resolved: list[tuple[int, str]] = []
 
     async def active(self) -> bool:
-        return False
+        return self.is_active
 
     async def open(self, context: ScanIncidentContext) -> None:
         self.opened.append(context)
+        self.is_active = True
 
     async def resolve(self, generation: int, reason: str) -> None:
-        del generation, reason
+        self.resolved.append((generation, reason))
+        self.is_active = False
 
 
 async def _settle() -> None:
@@ -99,6 +107,12 @@ async def _settle() -> None:
 async def _wait_for_events(observer: FakeObserver, count: int) -> None:
     async with asyncio.timeout(1.0):
         while len(observer.events) < count:
+            await asyncio.sleep(0)
+
+
+async def _wait_until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(2.0):
+        while not condition():
             await asyncio.sleep(0)
 
 
@@ -129,7 +143,7 @@ def test_ambient_radio_activity_keeps_one_searching_scan_without_stop() -> None:
     asyncio.run(scenario())
 
 
-def test_silent_scan_keeps_one_generation_until_the_health_deadline() -> None:
+def test_silent_scan_is_recycled_at_the_health_deadline() -> None:
     async def scenario() -> None:
         clock = ManualClock()
         observer = FakeObserver(clock)
@@ -138,18 +152,15 @@ def test_silent_scan_keeps_one_generation_until_the_health_deadline() -> None:
         scheduler = PresenceScheduler(observer, policy=_policy(), scan_health=monitor, clock=clock, sleep=clock.sleep)
         waiter = asyncio.create_task(scheduler.wait_for_attempt())
         try:
-            await _wait_for_events(observer, 1)
-            await _settle()
+            await _parked(observer)
             clock.advance(5.0)
-            await _settle()
+            await _parked(observer)
             assert observer.events == ["start"]
             assert not sink.opened
 
             clock.advance(175.0)
-            async with asyncio.timeout(1.0):
-                while not sink.opened:
-                    await asyncio.sleep(0)
-            assert observer.events == ["start"]
+            await _wait_for_events(observer, 3)
+            assert observer.events == ["start", "stop", "start"]
             assert sink.opened[0].reason == "scan_silence"
             assert sink.opened[0].generation == 0
             assert sink.opened[0].active_seconds == 180.0
@@ -297,31 +308,28 @@ def test_duty_cycle_closes_window_after_transient_pendant_arrival_expires() -> N
     asyncio.run(scenario())
 
 
-def test_duty_cycle_preserves_scan_silence_detection() -> None:
+def test_duty_cycle_recycles_silence_before_the_window_pause() -> None:
     async def scenario() -> None:
         clock = ManualClock()
         observer = FakeObserver(clock)
         sink = IncidentSink()
-        monitor = ScanHealthMonitor(sink, SilentDiagnostics(), 15.0, clock=clock)
-        scheduler = PresenceScheduler(observer, policy=_policy(), scan_health=monitor, clock=clock, sleep=clock.sleep)
-        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink, pause=35)
         try:
-            await _wait_for_events(observer, 1)
-            await _settle()
-            clock.advance(15.0)
-            async with asyncio.timeout(1.0):
-                while not sink.opened:
-                    await asyncio.sleep(0)
+            await _recycle_once(observer, monitor)
             assert sink.opened[0].reason == "scan_silence"
-            assert observer.events == ["start"]
+            assert observer.events == ["start", "stop", "start"]
 
-            clock.advance(10.0)
-            await _wait_for_events(observer, 2)
-            assert observer.events == ["start", "stop"]
+            # the fresh generation owns a whole scan window of its own
+            clock.advance(24.0)
+            await _settle()
+            assert observer.events == ["start", "stop", "start"]
+
+            clock.advance(1.0)
+            await _wait_for_events(observer, 4)
+            assert observer.events == ["start", "stop", "start", "stop"]
+            assert not waiter.done()
         finally:
-            waiter.cancel()
-            await asyncio.gather(waiter, return_exceptions=True)
-            await scheduler.close()
+            await _cancel_waiter(scheduler, waiter)
 
     asyncio.run(scenario())
 
@@ -379,3 +387,244 @@ def test_start_raising_during_join_is_a_soft_failure_with_real_error() -> None:
             await scheduler.close()
 
     asyncio.run(scenario())
+
+
+def _silent_scheduler(
+    observer: FakeObserver, sink: IncidentSink, *, pause: int = 0
+) -> tuple[PresenceScheduler, ScanHealthMonitor, asyncio.Task[object]]:
+    clock = observer.clock
+    monitor = ScanHealthMonitor(sink, SilentDiagnostics(), 15.0, clock=clock)
+    scheduler = PresenceScheduler(
+        observer, policy=_policy(scan_pause_seconds=pause), scan_health=monitor, clock=clock, sleep=clock.sleep
+    )
+    return scheduler, monitor, asyncio.create_task(scheduler.wait_for_attempt())
+
+
+async def _parked(observer: FakeObserver) -> None:
+    """Wait until the scheduler sleeps on a pending timer; only then does it see a wake-up."""
+    await _wait_until(lambda: any(not future.done() for _, future in observer.clock.sleepers))
+
+
+async def _arm_scan(observer: FakeObserver, monitor: ScanHealthMonitor) -> None:
+    """Let the scheduler register the running scan and park on its silence deadline."""
+    await _wait_for_events(observer, 1)
+    await _parked(observer)
+    assert monitor.next_deadline is not None
+
+
+async def _recycle_once(observer: FakeObserver, monitor: ScanHealthMonitor) -> None:
+    await _arm_scan(observer, monitor)
+    observer.clock.advance(15.0)
+    await _wait_for_events(observer, 3)
+    await _parked(observer)
+
+
+async def _cancel_waiter(scheduler: PresenceScheduler, waiter: asyncio.Task[object]) -> None:
+    waiter.cancel()
+    await asyncio.gather(waiter, return_exceptions=True)
+    await scheduler.close()
+
+
+def test_silence_recycles_the_discovery_session_once() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        sink = IncidentSink()
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _recycle_once(observer, monitor)
+            assert observer.events == ["start", "stop", "start"]
+            assert [context.reason for context in sink.opened] == ["scan_silence"]
+            assert sink.opened[0].generation == 0
+            assert len(observer.callbacks) == 2
+            assert not waiter.done()
+
+            # a callback from the replaced generation can neither wake the scheduler nor resolve
+            observer.emit(PresenceAdvertisement(object(), None), generation=0)
+            observer.emit(ScanRadioActivity(clock()), generation=0)
+            await _settle()
+            assert not waiter.done()
+            assert sink.resolved == []
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_persistent_silence_after_recycle_does_not_loop() -> None:
+    async def scenario() -> None:
+        observer = FakeObserver(ManualClock())
+        sink = IncidentSink()
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _recycle_once(observer, monitor)
+            for _ in range(10):
+                observer.clock.advance(15.0)
+                await _settle()
+
+            assert observer.events == ["start", "stop", "start"]
+            # exactly the recycled generation and its silent successor were recorded, nothing more
+            assert [context.generation for context in sink.opened] == [0, 1]
+            assert sink.resolved == []
+            assert not waiter.done()
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_live_arrival_defers_the_silence_recycle() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        sink = IncidentSink()
+        candidate = object()
+        # a silence threshold shorter than the arrival gap is the only way both can coincide
+        monitor = ScanHealthMonitor(sink, SilentDiagnostics(), 5.0, clock=clock)
+        policy = PresencePolicy(scan_pause_seconds=0, arrival_max_gap_seconds=20.0)
+        scheduler = PresenceScheduler(observer, policy=policy, scan_health=monitor, clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await _parked(observer)
+            clock.advance(1.0)
+            observer.emit(ScanRadioActivity(clock()))
+            observer.emit(PresenceAdvertisement(candidate, None))
+
+            await _parked(observer)
+            clock.advance(5.0)
+            await _parked(observer)
+            assert [context.reason for context in sink.opened] == ["scan_silence"]
+            assert observer.events == ["start"]
+            assert not waiter.done()
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_radio_after_recycle_resolves_incident_and_rearms_one_recycle() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        sink = IncidentSink()
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _recycle_once(observer, monitor)
+
+            clock.advance(1.0)
+            observer.emit(ScanRadioActivity(clock()), generation=1)
+            await _wait_until(lambda: bool(sink.resolved))
+            assert sink.resolved == [(1, "advertisements_resumed")]
+
+            # the next outage is a new episode and earns exactly one more recycle
+            clock.advance(15.0)
+            await _wait_for_events(observer, 5)
+            assert observer.events == ["start", "stop", "start", "stop", "start"]
+            assert not waiter.done()
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_persistence_retry_deadline_does_not_recycle_again() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+
+        class FailOnce(IncidentSink):
+            failures = 1
+
+            async def open(self, context: ScanIncidentContext) -> None:
+                if self.failures:
+                    self.failures -= 1
+                    raise OSError("state database busy")
+                await super().open(context)
+
+        sink = FailOnce()
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            # the recycle follows the silence even though the first incident write failed
+            await _recycle_once(observer, monitor)
+            await asyncio.sleep(0)
+            assert observer.events == ["start", "stop", "start"]
+            assert not sink.opened
+
+            # the retried write succeeds without touching the scanner again
+            for _ in range(5):
+                clock.advance(1.0)
+                await _settle()
+                if sink.opened:
+                    break
+            assert [context.reason for context in sink.opened] == ["scan_silence"]
+            assert observer.events == ["start", "stop", "start"]
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_persistence_retry_without_silence_does_not_recycle() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        attempted = asyncio.Event()
+
+        class ActiveIncident(IncidentSink):
+            async def resolve(self, generation: int, reason: str) -> None:
+                if not attempted.is_set():
+                    attempted.set()
+                    raise OSError("state database busy")
+                await super().resolve(generation, reason)
+
+        sink = ActiveIncident(active=True)
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _arm_scan(observer, monitor)
+
+            # radio resolves the incident left open by an earlier run; the first write fails
+            observer.emit(ScanRadioActivity(clock()))
+            await asyncio.wait_for(attempted.wait(), timeout=2.0)
+
+            # stepping the clock reaches the retry whatever turn recorded the failure
+            for _ in range(5):
+                await _settle()
+                clock.advance(1.0)
+                await _settle()
+                if sink.resolved:
+                    break
+            assert sink.resolved == [(0, "advertisements_resumed")]
+            assert observer.events == ["start"]
+            assert not waiter.done()
+        finally:
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
+def test_recycle_stop_failure_raises_the_scan_stop_error(caplog: pytest.LogCaptureFixture) -> None:
+    async def scenario() -> None:
+        class RefusingStop(FakeObserver):
+            async def stop(self) -> None:
+                await super().stop()
+                raise OSError("scanner stop refused")
+
+        observer = RefusingStop(ManualClock())
+        sink = IncidentSink()
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _arm_scan(observer, monitor)
+            observer.clock.advance(15.0)
+            with pytest.raises(PresenceScanStopError, match="presence scanner stop failed") as raised:
+                await asyncio.wait_for(waiter, timeout=2.0)
+            assert isinstance(raised.value.__cause__, OSError)
+            assert observer.events == ["start", "stop"]
+
+            # one incident per failure: the open silence incident stays, the stop failure is logged
+            assert [context.reason for context in sink.opened] == ["scan_silence"]
+        finally:
+            await scheduler.close()
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert "BLE scan stop failed (generation 0): OSError: scanner stop refused" in caplog.text

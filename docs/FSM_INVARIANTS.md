@@ -95,9 +95,13 @@ mean all possible executions were checked.
 - **F08 — scan incident chronology (FM02/FM12).** (a) Persist a truthful
   latest scan failure. (b) A stale or not-later callback cannot resolve it.
   (c) Persistence retries respect the deadline. (d) Never automatically restart
-  foreign services. Scanner and callbacks → health monitor and incident sink →
-  operator state. Compliance: repaired failed-start generation path and tested
-  retry paths supported; effects settle only with successful storage.
+  foreign services. (e) Recycle only the collector's own discovery session, at
+  most once per silence episode. Scanner and callbacks → health monitor and
+  incident sink → operator state. Compliance: repaired failed-start generation
+  path and tested retry paths supported; incident effects settle only with
+  successful storage, while the recycle follows silence and does not wait for
+  the write. Limit: while an incident write retry is pending, silence is
+  evaluated only after the retry settles.
   Justification: relevant to accurate diagnostics and safe autonomous operation.
   Evidence: `tests/test_ble_scan_health.py::test_failed_start_callback_during_incident_open_cannot_resolve_it`,
   `tests/test_ble_scan_health.py::test_retry_deadline_applies_to_flush_and_new_scan_failures`.
@@ -143,7 +147,7 @@ principal handoff, not every intermediate call or effect.
 | F05 | `application/quarantine_maintenance.py` (`QuarantineMaintenance`) → `adapters/ready_bundles.py` ACK validation and retirement → `adapters/internal_audio_store.py` replay custody. |
 | F06 | `application/quarantine_maintenance.py` (`_cleanup_transition`, `QuarantineMaintenance`) → `adapters/publication.py` coordination → `adapters/internal_audio_store.py` storage and reclamation. |
 | F07 | `application/quarantine_maintenance.py` (`QuarantineMaintenance`) → `adapters/publication.py` retry and settlement → quarantine/source processing in `application/quarantine_maintenance.py`. |
-| F08 | `application/ble_scan_health.py` (`ScanHealthMonitor`) → `adapters/ble_scan_health_store.py` (`BleScanIncidentStore`) persistence → `adapters/public_drain.py` (`PublicDrainProjection`) operator projection. |
+| F08 | `application/ble_scan_health.py` (`ScanHealthMonitor`) → `application/presence.py` (`PresenceScheduler`, which recycles its own discovery session) and `adapters/ble_scan_health_store.py` (`BleScanIncidentStore`) persistence → `adapters/public_drain.py` (`PublicDrainProjection`) operator projection. |
 | F09 | `application/batch_reconciliation.py` (`BatchReconciler`) → `adapters/ready_bundles.py` publication and ACK → `application/quarantine_maintenance.py` reclamation. |
 | F10 | `adapters/phy_guard.py` (`ScopedPhyGuard`) handles PHY state → `application/session_lifecycle.py` (`SessionLifecycle`) owns the session; installation ownership additionally spans the deployment scripts outside this path. |
 
@@ -160,7 +164,7 @@ property. A slash between letters groups only the scenario being checked.
 - **F05(a,b):** `tests/test_public_audio_v2_recovery.py::test_v2_ack_batch_preflights_both_and_retires_idempotently_after_source_gc` checks batch preflight and repeat retirement after source GC, not every ACK/consumer crash. **F05(c):** `tests/test_retirement_resume_order.py::test_committed_retirement_resumes_before_invalid_new_ack` checks committed removal before invalid new input; it does not enumerate every filesystem crash cut.
 - **F06(a):** `tests/test_quarantine_maintenance.py::test_capture_priority_joins_running_retry_and_defers_new_requests` checks capture priority and joining an active retry, not all ownership schedules. **F06(b):** `tests/test_quarantine_maintenance.py::test_admitted_vacuum_ignores_window_expiry_but_yields_to_capture` checks capture yield; shutdown and all custody failure cuts are not exhaustively covered by that node. **F06(c):** the same test checks admission-window behavior in a controlled scenario; physical slow-disk completion remains unmeasured.
 - **F07(a):** `tests/test_public_audio_v2_integration.py::test_v2_waiting_for_drain_does_not_read_raw_pages` checks one unchanged waiting case, not every settled input. **F07(b):** `tests/test_quarantine_maintenance.py::test_publication_retry_timer_observes_exact_deadline_and_saturates_backoff` checks the publication timer; it does not cover every caller. **F07(c):** `tests/test_quarantine_maintenance.py::test_source_authentication_io_failure_does_not_starve_next_source` checks one source-local error and later source; arbitrary scheduling is outside its scope.
-- **F08(a,b):** `tests/test_ble_scan_health.py::test_failed_start_callback_during_incident_open_cannot_resolve_it` checks a callback during failed-start persistence. **F08(c):** `tests/test_ble_scan_health.py::test_retry_deadline_applies_to_flush_and_new_scan_failures` checks those two persistence paths, not all concurrent effects. **F08(d):** no foreign-service restart is a source-reviewed boundary, not measured by these nodes.
+- **F08(a,b):** `tests/test_ble_scan_health.py::test_failed_start_callback_during_incident_open_cannot_resolve_it` checks a callback during failed-start persistence. **F08(c):** `tests/test_ble_scan_health.py::test_retry_deadline_applies_to_flush_and_new_scan_failures` checks those two persistence paths, not all concurrent effects. **F08(d):** no foreign-service restart is a source-reviewed boundary, not measured by these nodes. **F08(e):** `tests/test_presence_scan_continuity.py::test_silence_recycles_the_discovery_session_once`, `tests/test_presence_scan_continuity.py::test_persistent_silence_after_recycle_does_not_loop`, `tests/test_ble_scan_health.py::test_radio_during_silence_persistence_prevents_a_recycle` and `tests/test_presence_scan_continuity.py::test_radio_after_recycle_resolves_incident_and_rearms_one_recycle` check the once-per-episode bound in controlled schedules; `tests/test_presence_scan_continuity.py::test_recycle_stop_failure_raises_the_scan_stop_error` and `tests/test_presence_scan_continuity.py::test_duty_cycle_recycles_silence_before_the_window_pause` check the failed stop and the cadence. A stop failure while a silence incident is open is logged, not recorded as a second incident. A physically deaf adapter is not exercised.
 - **F09(a):** `tests/test_public_drain.py::test_completion_requires_zero_info_and_frontier_and_preserves_identity_without_token` checks drain-completion conditions, not a physical pendant transfer. **F09(b):** `tests/test_maintenance_reserve_cycle.py::test_ack_retirement_releases_reserve_for_waiting_publication` checks a controlled reserve cycle. **F09(c):** `tests/test_public_audio_v2_recovery.py::test_v2_ack_batch_preflights_both_and_retires_idempotently_after_source_gc` checks a valid batch and idempotent retirement. **F09(d):** `tests/test_maintenance_reserve_cycle.py::test_transient_publication_allows_covered_reclamation_and_compaction` checks simulated shortage; physical space fill and shrink remain unmeasured. None establishes unconditional end-to-end liveness.
 - **F10(a,b):** `tests/test_service_phy_recovery.py::test_service_recovers_phy_before_readiness` checks controlled startup recovery and failure scenarios; actual controller persistence after crash remains unmeasured. **F10(c,d):** supported installation ownership and failed forward-switch behavior are source-reviewed, not established by the PHY test.
 
@@ -188,8 +192,11 @@ must not be substituted for its measurements.
   enumerates six classes over length four; runtime comparison:
   `tests/test_fsm_scan_model.py::test_generated_scan_failure_chronology` uses
   40 examples of 1–15 events. Flush is enabled in the abstract model; later
-  callback plus successful persistence is needed for progress. Concurrent
-  callback and cancellation ordering require directed async tests.
+  callback plus successful persistence is needed for progress. The silence
+  episode flag behind the discovery-session recycle is not part of this model;
+  `tests/test_presence_scan_continuity.py` covers it with directed async
+  tests. Concurrent callback and cancellation ordering require directed async
+  tests.
 - **P — publication.** Initial AVAILABLE/Idle; capture, wake, revision change,
   completion, retry and shutdown drive work through Running, RetryWait,
   Settled, Compacting or Quiescing. CLOSED is terminal; duplicate capture and

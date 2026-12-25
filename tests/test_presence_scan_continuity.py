@@ -636,6 +636,42 @@ def test_silence_is_recycled_while_a_resolution_retry_is_pending() -> None:
     asyncio.run(scenario())
 
 
+def test_cancellation_during_a_failing_owned_resolution_is_kept() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        resolving = asyncio.Event()
+        release = asyncio.Event()
+
+        class StuckResolve(IncidentSink):
+            async def resolve(self, generation: int, reason: str) -> None:
+                del generation, reason
+                resolving.set()
+                await release.wait()
+                raise OSError("state database busy")
+
+        sink = StuckResolve(active=True)
+        scheduler, monitor, waiter = _silent_scheduler(observer, sink)
+        try:
+            await _arm_scan(observer, monitor)
+            observer.emit(ScanRadioActivity(clock()))
+            await asyncio.wait_for(resolving.wait(), timeout=2.0)
+            waiter.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(waiter, timeout=2.0)
+
+            assert observer.events == ["start", "stop"]
+            assert monitor.next_deadline is not None and monitor.next_deadline <= clock() + 1.0
+            assert sink.resolved == []
+        finally:
+            release.set()
+            await _cancel_waiter(scheduler, waiter)
+
+    asyncio.run(scenario())
+
+
 def test_recycle_stop_failure_raises_the_scan_stop_error(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario() -> None:
         class RefusingStop(FakeObserver):

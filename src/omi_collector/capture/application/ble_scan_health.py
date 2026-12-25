@@ -287,6 +287,8 @@ class ScanHealthMonitor:
         current = self._clock() if now is None else now
         if self._retry_at is not None and current < self._retry_at:
             return
+        task = asyncio.current_task()
+        cancellations = task.cancelling() if task is not None else 0
         try:
             if self._open_context is not None:
                 await self._sink.open(self._open_context)
@@ -310,6 +312,10 @@ class ScanHealthMonitor:
                 self._retry_delay,
             )
             self._retry_delay = min(self._retry_delay * 2, 30.0)
+            if task is not None and task.cancelling() > cancellations:
+                # An owned write settles with its own error, which outranks the cancellation that
+                # arrived meanwhile; the failure is kept above, and the cancellation is delivered too.
+                raise asyncio.CancelledError from None
 
     async def _resolve_pending(self, generation: int) -> None:
         try:

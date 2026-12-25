@@ -1156,3 +1156,37 @@ def test_scan_deadline_evaluates_silence_while_a_resolution_retry_is_pending() -
         assert sink.resolved == []
 
     asyncio.run(scenario())
+
+
+def test_cancellation_during_a_failing_owned_resolution_is_kept() -> None:
+    async def scenario() -> None:
+        now = [1.0]
+        resolving = asyncio.Event()
+        release = asyncio.Event()
+
+        class DelayedFailingResolve(FakeSink):
+            async def resolve(self, generation: int, reason: str) -> None:
+                del generation, reason
+                resolving.set()
+                await release.wait()
+                raise OSError("state database busy")
+
+        sink = DelayedFailingResolve(active=True)
+        monitor = ScanHealthMonitor(sink, FakeDiagnostics(), 10.0, clock=lambda: now[0])
+        await monitor.prepare(1)
+        assert monitor.radio_activity(1, 1.0)
+        recovery = asyncio.create_task(monitor.flush_recovery())
+        try:
+            await asyncio.wait_for(resolving.wait(), timeout=1.0)
+            recovery.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(recovery, timeout=2.0)
+        finally:
+            release.set()
+            await asyncio.gather(recovery, return_exceptions=True)
+        assert monitor.next_deadline == 2.0
+        assert sink.is_active
+
+    asyncio.run(scenario())

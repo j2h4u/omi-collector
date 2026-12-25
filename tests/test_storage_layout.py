@@ -69,6 +69,60 @@ def test_config_accepts_optional_scan_silence_threshold(tmp_path: Path) -> None:
     assert loaded.config.presence.scan_silence_seconds == 240.0
 
 
+_CADENCE_BASE = 'pendant_address = "AA:BB:CC:DD:EE:FF"\nbundle_min_audio_seconds = 3600.0\n'
+
+
+@pytest.mark.parametrize(
+    ("cadence", "window", "pause"),
+    [
+        ("scan_window_seconds = 40\nscan_pause_seconds = 20\n", 40, 20),
+        ("scan_pause_seconds = 35\n", 25, 35),
+        ("scan_pause_seconds = 0\n", 25, 0),
+    ],
+)
+def test_config_accepts_optional_scan_cadence(tmp_path: Path, cadence: str, window: int, pause: int) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(_CADENCE_BASE + cadence, encoding="utf-8")
+
+    loaded = load_operator_config(path)
+
+    assert loaded.config.presence.scan_window_seconds == window
+    assert loaded.config.presence.scan_pause_seconds == pause
+
+
+@pytest.mark.parametrize(
+    "cadence", ["scan_window_seconds = 40\n", "scan_window_seconds = 40\nscan_pause_seconds = 0\n"]
+)
+def test_config_rejects_a_scan_window_without_a_positive_pause(tmp_path: Path, cadence: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(_CADENCE_BASE + cadence, encoding="utf-8")
+
+    with pytest.raises(StorageLayoutError, match="scan_window_seconds requires a positive scan_pause_seconds"):
+        load_operator_config(path)
+
+
+@pytest.mark.parametrize(
+    ("cadence", "message"),
+    [
+        ("scan_window_seconds = 25.0\nscan_pause_seconds = 35\n", "scan_window_seconds must be a positive integer"),
+        ("scan_window_seconds = true\nscan_pause_seconds = 35\n", "scan_window_seconds must be a positive integer"),
+        ('scan_window_seconds = "25"\nscan_pause_seconds = 35\n', "scan_window_seconds must be a positive integer"),
+        ("scan_window_seconds = 0\nscan_pause_seconds = 35\n", "scan_window_seconds must be a positive integer"),
+        ("scan_window_seconds = -1\nscan_pause_seconds = 35\n", "scan_window_seconds must be a positive integer"),
+        ("scan_window_seconds = 40\nscan_pause_seconds = 35.0\n", "scan_pause_seconds must be a non-negative integer"),
+        ("scan_pause_seconds = 35.0\n", "scan_pause_seconds must be a non-negative integer"),
+        ("scan_pause_seconds = true\n", "scan_pause_seconds must be a non-negative integer"),
+        ("scan_pause_seconds = -1\n", "scan_pause_seconds must be a non-negative integer"),
+    ],
+)
+def test_config_rejects_an_invalid_scan_cadence(tmp_path: Path, cadence: str, message: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(_CADENCE_BASE + cadence, encoding="utf-8")
+
+    with pytest.raises(StorageLayoutError, match=f"scan cadence is invalid: {message}"):
+        load_operator_config(path)
+
+
 @pytest.mark.parametrize("seconds", ["0.0", "nan", "inf", "1e308"])
 def test_config_rejects_invalid_bundle_minimum(tmp_path: Path, seconds: str) -> None:
     path = tmp_path / "config.toml"

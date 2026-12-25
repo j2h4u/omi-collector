@@ -178,13 +178,20 @@ observations with no gap of 10 seconds or more before GATT opens. To tune it,
 set both optional flat keys `presence_arrival_stability_seconds` and
 `presence_arrival_max_gap_seconds`; they are omitted from the example because
 the defaults are suitable for most installations.
-Searching duty-cycles its discovery session with a 25 second scan window and
-a 35 second pause, and also stops it before a GATT attempt. The window and the
-pause are `PresenceConfig` defaults; a pause of `0` keeps one continuous
-session. Neither is a `config.toml` key. Every BlueZ discovery stop can be
-rejected by the kernel when its own LE window has just ended. BlueZ 5.88 and
-later treat that as stopped; on earlier releases one rejected stop leaves
-`bluetoothd` reporting discovery with nothing scanning until it is restarted.
+Searching keeps one continuous discovery session and stops it before a GATT
+attempt. To duty-cycle the session instead, set the optional flat key
+`scan_pause_seconds` to a whole number of seconds: the session then stops
+after the scan window and starts again once the pause has passed. The window
+defaults to 25 seconds; `scan_window_seconds` changes it and is accepted only
+together with a positive pause. Continuous is the default because a paused
+session saves little processor time, about a third of one percent of a core
+on a host receiving 60 advertisements per second, while every pause adds a
+discovery stop and can delay the first sighting of the pendant by its full
+length. Every BlueZ discovery
+stop can be rejected by the kernel when its own LE window has just ended.
+BlueZ 5.88 and later treat that as stopped; on earlier releases one rejected
+stop leaves `bluetoothd` reporting discovery with nothing scanning until it is
+restarted.
 A scanner start that has not answered within its 2 second transition timeout
 is not cancelled: the same start is awaited for up to 30 seconds more, and the
 journal reports when it completes. A start still pending after that closes the
@@ -274,12 +281,14 @@ advertisements for 15 seconds while scanning is expected indicates a scan
 fault. Pendant absence is normal; GATT work is excluded. On silence the
 collector restarts its own discovery session once; the episode ends when any
 advertisement is observed. If silence persists, the incident stays open and
-nothing restarts again. A restart begins a fresh scan window and costs one
+nothing restarts again. A restart begins a new discovery session and costs one
 extra discovery stop; sparse or flapping radio costs at most one restart per
 silence threshold. A stop that fails during the restart fails the collector
 exactly like any other scanner stop failure. It never restarts Bluetooth
-services. A resolved incident remains visible as the latest summary until
-another incident replaces it.
+services, and it replaces a deaf session only on BlueZ 5.88 and later, where a
+rejected stop resets the adapter; on earlier releases a deaf session can leave
+`bluetoothd` stuck until it is restarted. A resolved incident remains visible
+as the latest summary until another incident replaces it.
 `storage` is `null` until an explicit pendant storage-not-ready acknowledgement.
 It contains only the stable incident ID, open/resolved
 status, detection time, and optional resolution time. A later valid `INFO`

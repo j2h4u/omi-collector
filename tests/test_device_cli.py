@@ -1416,3 +1416,24 @@ else:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_configured_scan_cadence_reaches_the_presence_scheduler(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'pendant_address = "AA:BB:CC:DD:EE:FF"\nbundle_min_audio_seconds = 3600.0\n'
+        "scan_window_seconds = 40\nscan_pause_seconds = 20\n",
+        encoding="utf-8",
+    )
+    loaded = load_operator_config(path)
+
+    scheduler = device_cli.make_presence_scheduler("AA:BB:CC:DD:EE:FF", "hci0", config=loaded.config)
+
+    assert scheduler.policy.scan_window_seconds == 40
+    assert scheduler.policy.scan_pause_seconds == 20
+
+
+def test_default_config_builds_a_continuous_presence_scheduler() -> None:
+    scheduler = device_cli.make_presence_scheduler("AA:BB:CC:DD:EE:FF", "hci0")
+
+    assert scheduler.policy.scan_pause_seconds == 0

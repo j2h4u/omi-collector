@@ -48,7 +48,10 @@ make a change pass.
   gates before protected-main merge. The GitHub release follows in the
   background. See [edge.md](edge.md) for the workflow sequence.
 - Use `uv` only. Keep `uv.lock` current and use hardlink mode outside Docker.
-- Bound direct `uv run pytest` commands with `timeout --signal=TERM --kill-after=5s 600s`.
+- Bound direct `uv run pytest` commands with `timeout --signal=TERM --kill-after=5s 600s`. The
+  complete suite runs through the Justfile recipes with `full_suite_timeout` (1800 s): at idle
+  priority it takes about 270-290 s on a quiet host and exceeded 600 s on a loaded one, while
+  the 120 s per-test timeout stays the hang detector.
   If a tool returns a running session, poll it to completion or terminate it before moving on.
 - The canonical full-project mutation campaign is the sole exception: run it
   through `just mutation` with one finite 24-hour GNU timeout and a five-second

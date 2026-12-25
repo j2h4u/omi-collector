@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.13](https://github.com/j2h4u/omi-collector/compare/v1.2.12...v1.2.13) (2026-12-25)
+
+
+### Fixes
+
+* **presence:** recycle a silent discovery session once per episode ([#432](https://github.com/j2h4u/omi-collector/issues/432)) ([fddb6f7](https://github.com/j2h4u/omi-collector/commit/fddb6f7e094fa96a352f0fd4f5470df86102c164))
+
 ## [1.2.12](https://github.com/j2h4u/omi-collector/compare/v1.2.11...v1.2.12) (2026-12-25)
 
 

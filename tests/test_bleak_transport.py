@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import warnings
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import replace
@@ -9,6 +10,7 @@ from typing import cast
 from uuid import UUID
 
 import pytest
+from bleak.backends.bluezdbus import manager as bluez_manager
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakCharacteristicNotFoundError, BleakDeviceNotFoundError, BleakError
 from dbus_fast import Message, MessageType, Variant
@@ -28,6 +30,11 @@ from omi_collector.capture.application.operational_telemetry import (
     TIME_READ_UUID,
     TIME_SERVICE_UUID,
     TIME_WRITE_UUID,
+)
+from omi_collector.capture.application.presence import (
+    PresencePolicy,
+    PresenceScanTransitionError,
+    PresenceScheduler,
 )
 from omi_collector.capture.application.ring_transport import (
     CONTROL_CHARACTERISTIC_UUID,
@@ -1883,66 +1890,123 @@ def test_cancelled_presence_start_waits_for_bluez_stop_handle(monkeypatch: pytes
     asyncio.run(scenario())
 
 
-def test_presence_scheduler_closes_while_bluez_start_reply_is_pending(monkeypatch: pytest.MonkeyPatch) -> None:
-    from bleak.backends.bluezdbus import manager as bluez_manager
+class _PendingBluezStart(SimpleNamespace):
+    observer: bleak_transport.BleakPresenceObserver
+    entered: asyncio.Event
+    release: asyncio.Event
+    calls: list[str]
+    scanners: list[object]
+    manager: bluez_manager.BlueZManager
+    path: str
+
+
+def _pending_bluez_start(monkeypatch: pytest.MonkeyPatch) -> _PendingBluezStart:
     from bleak.backends.bluezdbus import scanner as bluez_scanner
 
-    from omi_collector.capture.application.presence import (
-        PresencePolicy,
-        PresenceScanTransitionError,
-        PresenceScheduler,
+    manager = bluez_manager.BlueZManager()
+    path = "/org/bluez/hci0"
+    manager._properties[path] = {}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+    scanners: list[object] = []
+
+    class Bus:
+        async def call(self, message: Message) -> Message:
+            calls.append(message.member or "")
+            if message.member == "StartDiscovery":
+                entered.set()
+                await release.wait()
+            return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1)
+
+    manager._bus = cast("MessageBus", Bus())
+
+    async def get_manager() -> bluez_manager.BlueZManager:
+        return manager
+
+    def factory(**_kwargs: object) -> bluez_scanner.BleakScannerBlueZDBus:
+        instance = bluez_scanner.BleakScannerBlueZDBus(None, None, "active", bluez={"adapter": "hci0"})
+        scanners.append(instance)
+        return instance
+
+    monkeypatch.setattr(bluez_scanner, "get_global_bluez_manager", get_manager)
+    observer = bleak_transport.BleakPresenceObserver("aa:bb", scanner_factory=factory)
+    return _PendingBluezStart(
+        observer=observer, entered=entered, release=release, calls=calls, scanners=scanners, manager=manager, path=path
     )
 
+
+# A loaded host can stall the loop for tens of milliseconds; the scenarios themselves need about 0.05 s.
+_BLUEZ_START_TIMEOUT_SECONDS = 5.0
+
+
+def _pending_start_policy() -> PresencePolicy:
+    return PresencePolicy(
+        scan_transition_seconds=0.01,
+        scan_cancel_grace_min_seconds=0.002,
+        scan_cancel_grace_max_seconds=0.002,
+        scan_cancel_grace_fraction=1.0,
+    )
+
+
+def test_presence_scheduler_joins_pending_bluez_start_reply(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from omi_collector.capture.application import presence as presence_module
+
     async def scenario() -> None:
-        manager = bluez_manager.BlueZManager()
-        path = "/org/bluez/hci0"
-        manager._properties[path] = {}
-        entered = asyncio.Event()
-        release = asyncio.Event()
-        calls: list[str] = []
-        scanners: list[object] = []
-
-        class Bus:
-            async def call(self, message: Message) -> Message:
-                calls.append(message.member or "")
-                if message.member == "StartDiscovery":
-                    entered.set()
-                    await release.wait()
-                return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1)
-
-        manager._bus = cast("MessageBus", Bus())
-
-        async def get_manager() -> bluez_manager.BlueZManager:
-            return manager
-
-        def factory(**_kwargs: object) -> bluez_scanner.BleakScannerBlueZDBus:
-            instance = bluez_scanner.BleakScannerBlueZDBus(None, None, "active", bluez={"adapter": "hci0"})
-            scanners.append(instance)
-            return instance
-
-        monkeypatch.setattr(bluez_scanner, "get_global_bluez_manager", get_manager)
-        observer = bleak_transport.BleakPresenceObserver("aa:bb", scanner_factory=factory)
-        policy = PresencePolicy(
-            scan_transition_seconds=0.01,
-            scan_cancel_grace_min_seconds=0.002,
-            scan_cancel_grace_max_seconds=0.002,
-            scan_cancel_grace_fraction=1.0,
-        )
-        scheduler = PresenceScheduler(observer, policy=policy)
+        pending = _pending_bluez_start(monkeypatch)
+        scheduler = PresenceScheduler(pending.observer, policy=_pending_start_policy())
         waiter = asyncio.create_task(scheduler.wait_for_attempt())
         try:
-            await asyncio.wait_for(entered.wait(), timeout=1)
+            await asyncio.wait_for(pending.entered.wait(), timeout=_BLUEZ_START_TIMEOUT_SECONDS)
+            await asyncio.sleep(0.05)
+            assert not waiter.done()
+            assert "StopDiscovery" not in pending.calls
+
+            pending.release.set()
+            # the window deadline is set only after the joined start returned
+            async with asyncio.timeout(_BLUEZ_START_TIMEOUT_SECONDS):
+                while scheduler._scan_window_deadline is None:
+                    await asyncio.sleep(0)
+            assert not waiter.done()
+            assert len(pending.scanners) == 1
+            assert "StopDiscovery" not in pending.calls
+        finally:
+            pending.release.set()
+            await pending.observer.stop()
+            await scheduler.close()
+        assert pending.calls.count("StopDiscovery") == 1
+        assert not pending.manager._advertisement_callbacks[pending.path]
+
+    with caplog.at_level(logging.INFO, logger=presence_module._LOGGER.name):
+        asyncio.run(scenario())
+    assert len([record for record in caplog.records if "joining the same operation" in record.getMessage()]) == 1
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_presence_scheduler_closes_when_bluez_start_reply_exceeds_recovery_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from omi_collector.capture.application import presence as presence_module
+
+    monkeypatch.setattr(presence_module, "_SCAN_START_RECOVERY_SECONDS", 0.01)
+
+    async def scenario() -> None:
+        pending = _pending_bluez_start(monkeypatch)
+        scheduler = PresenceScheduler(pending.observer, policy=_pending_start_policy())
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await asyncio.wait_for(pending.entered.wait(), timeout=_BLUEZ_START_TIMEOUT_SECONDS)
             with pytest.raises(PresenceScanTransitionError, match="uncertain"):
-                await asyncio.wait_for(waiter, timeout=1)
+                await asyncio.wait_for(waiter, timeout=_BLUEZ_START_TIMEOUT_SECONDS)
             with pytest.raises(RuntimeError, match="closed"):
                 await scheduler.wait_for_attempt()
-            assert len(scanners) == 1
-            assert "StopDiscovery" not in calls
+            assert len(pending.scanners) == 1
+            assert "StopDiscovery" not in pending.calls
         finally:
-            release.set()
-            await observer.stop()
+            pending.release.set()
+            await pending.observer.stop()
             await scheduler.close()
-        assert calls.count("StopDiscovery") == 1
-        assert not manager._advertisement_callbacks[path]
+        assert pending.calls.count("StopDiscovery") == 1
+        assert not pending.manager._advertisement_callbacks[pending.path]
 
     asyncio.run(scenario())

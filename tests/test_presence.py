@@ -860,7 +860,9 @@ def test_failed_start_is_replaced_by_a_new_scanner_that_can_wake() -> None:
     _run(scenario())
 
 
-def test_cooperative_start_timeout_retries_and_allows_a_later_presence_wake() -> None:
+def test_start_exceeding_recovery_cap_retries_cooperatively(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(presence_module, "_SCAN_START_RECOVERY_SECONDS", 0.01)
+
     async def scenario() -> None:
         first_start = asyncio.Event()
         cancelled_start = asyncio.Event()
@@ -905,6 +907,238 @@ def test_cooperative_start_timeout_retries_and_allows_a_later_presence_wake() ->
             assert observer.starts == 2
         finally:
             await _cancel_waiter_and_close(scheduler, waiter)
+
+    _run(scenario())
+
+
+def _report_join_entry(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Report when the scheduler starts joining a slow scanner operation."""
+    joining = asyncio.Event()
+    original = presence_module._join_same_operation
+
+    async def observed(task: asyncio.Task[object], **options: object) -> bool:
+        joining.set()
+        return await original(task, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(presence_module, "_join_same_operation", observed)
+    return joining
+
+
+class _ResistantStart(FakeObserver):
+    """A scanner start that never finishes and resists cancellation until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def start(self, callback: Callable[[object], object]) -> None:
+        del callback
+        self.started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await self.release.wait()
+
+
+def _slow_start_scheduler(observer: FakeObserver) -> PresenceScheduler:
+    return PresenceScheduler(observer, policy=_test_policy(scan_transition_seconds=0.01))
+
+
+def _start_log(caplog: pytest.LogCaptureFixture, fragment: str) -> list[str]:
+    return [record.getMessage() for record in caplog.records if fragment in record.getMessage()]
+
+
+def test_slow_start_is_joined_without_second_start_or_stop(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    joining = _report_join_entry(monkeypatch)
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+
+        class SlowStart(FakeObserver):
+            async def start(self, callback: Callable[[object], object]) -> None:
+                await release.wait()
+                await super().start(callback)
+
+        observer = SlowStart()
+        scheduler = _slow_start_scheduler(observer)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await asyncio.wait_for(joining.wait(), timeout=_READINESS_TIMEOUT_SECONDS)
+            assert observer.events == []
+            assert not waiter.done()
+
+            release.set()
+            await _wait_started(observer, scheduler, waiter)
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            await _emit_stable(observer)
+
+            wake = await asyncio.wait_for(waiter, timeout=_READINESS_TIMEOUT_SECONDS)
+
+            assert isinstance(wake, PresenceWake)
+            assert observer.events == ["start", "stop"]
+        finally:
+            await _cancel_waiter_and_close(scheduler, waiter)
+
+    with caplog.at_level(logging.INFO, logger=presence_module._LOGGER.name):
+        _run(scenario())
+
+    assert len(_start_log(caplog, "presence scanner start exceeded transition timeout")) == 1
+    assert len(_start_log(caplog, "presence scanner start completed")) == 1
+    assert not _start_log(caplog, "still pending")
+
+
+def test_uncertain_start_closes_when_start_exceeds_recovery_cap(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(presence_module, "_SCAN_START_RECOVERY_SECONDS", 0.01)
+
+    async def scenario() -> None:
+        observer = _ResistantStart()
+        scheduler = _slow_start_scheduler(observer)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await asyncio.wait_for(observer.started.wait(), timeout=_READINESS_TIMEOUT_SECONDS)
+            with pytest.raises(PresenceScanTransitionError, match="uncertain"):
+                await asyncio.wait_for(waiter, timeout=_READINESS_TIMEOUT_SECONDS)
+            with pytest.raises(RuntimeError, match="closed"):
+                await scheduler.wait_for_attempt()
+        finally:
+            observer.release.set()
+            await _cancel_waiter_and_close(scheduler, waiter)
+
+    with caplog.at_level(logging.WARNING, logger=presence_module._LOGGER.name):
+        _run(scenario())
+
+    pending = _start_log(caplog, "presence scanner start still pending")
+    assert len(pending) == 1
+    assert "recovery cap 0.010s" in pending[0]
+
+
+def test_cancel_during_patient_join_resistant_start_closes_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    joining = _report_join_entry(monkeypatch)
+
+    async def scenario() -> None:
+        observer = _ResistantStart()
+        scheduler = _slow_start_scheduler(observer)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await asyncio.wait_for(joining.wait(), timeout=_READINESS_TIMEOUT_SECONDS)
+            waiter.cancel()
+            with pytest.raises(PresenceScanTransitionError, match="uncertain"):
+                await asyncio.wait_for(waiter, timeout=_READINESS_TIMEOUT_SECONDS)
+            with pytest.raises(RuntimeError, match="closed"):
+                await scheduler.wait_for_attempt()
+        finally:
+            observer.release.set()
+            await _cancel_waiter_and_close(scheduler, waiter)
+
+    _run(scenario())
+
+
+def test_cancelling_during_patient_start_stays_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    joining = _report_join_entry(monkeypatch)
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+        retry: asyncio.Task[object] | None = None
+
+        class CooperativeSlowStart(FakeObserver):
+            async def start(self, callback: Callable[[object], object]) -> None:
+                await release.wait()
+                await super().start(callback)
+
+        observer = CooperativeSlowStart()
+        scheduler = _slow_start_scheduler(observer)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await asyncio.wait_for(joining.wait(), timeout=_READINESS_TIMEOUT_SECONDS)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(waiter, timeout=_READINESS_TIMEOUT_SECONDS)
+            assert observer.events == ["stop"]
+
+            release.set()
+            retry = asyncio.create_task(scheduler.wait_for_attempt())
+            await _wait_started(observer, scheduler, retry)
+            await _emit_stable(observer)
+            wake = await asyncio.wait_for(retry, timeout=_READINESS_TIMEOUT_SECONDS)
+
+            assert isinstance(wake, PresenceWake)
+            assert observer.events == ["stop", "start", "stop"]
+        finally:
+            if retry is not None:
+                retry.cancel()
+                await asyncio.gather(retry, return_exceptions=True)
+            await _cancel_waiter_and_close(scheduler, waiter)
+
+    _run(scenario())
+
+
+def test_advertisements_queued_during_patient_start_expire_by_arrival_gap(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario() -> None:
+        now = [0.0]
+        candidate = object()
+
+        class AdvertiseWhileJoining(FakeObserver):
+            async def start(self, callback: Callable[[object], object]) -> None:
+                await super().start(callback)
+                callback(PresenceAdvertisement(candidate, -72))
+                await asyncio.sleep(0.05)
+                now[0] += 40.0
+
+        observer = AdvertiseWhileJoining()
+        scheduler = PresenceScheduler(observer, policy=_test_policy(scan_transition_seconds=0.01), clock=lambda: now[0])
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            async with asyncio.timeout(_READINESS_TIMEOUT_SECONDS):
+                while scheduler._scan_window_deadline is None:
+                    await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+            # the packet queued at the start of the join had expired by the arrival gap rule
+            assert getattr(scheduler._state, "advertisement", None) is None
+            assert not waiter.done()
+
+            observer.emit(candidate)
+            await asyncio.sleep(0)
+            assert not waiter.done()
+
+            await _emit_stable(observer, candidate, now=now)
+            wake = await asyncio.wait_for(waiter, timeout=_READINESS_TIMEOUT_SECONDS)
+
+            assert isinstance(wake, PresenceWake)
+            assert wake.reason == "advertisement"
+        finally:
+            await _cancel_waiter_and_close(scheduler, waiter)
+
+    with caplog.at_level(logging.INFO, logger=presence_module._LOGGER.name):
+        _run(scenario())
+
+    assert len(_start_log(caplog, "presence scanner start exceeded transition timeout")) == 1
+
+
+def test_transition_reports_the_whole_bound_when_a_joined_start_times_out() -> None:
+    async def scenario() -> None:
+        async def never_finishes() -> None:
+            await asyncio.Future()
+
+        with pytest.raises(TimeoutError, match=r"presence scanner start timed out after 0\.02s"):
+            await presence_module._transition(
+                never_finishes(),
+                policy=_test_policy(
+                    scan_transition_seconds=0.01,
+                    scan_cancel_grace_min_seconds=0.001,
+                    scan_cancel_grace_max_seconds=0.001,
+                ),
+                operation="start",
+                join_seconds=0.01,
+            )
 
     _run(scenario())
 

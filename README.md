@@ -185,6 +185,10 @@ session. Neither is a `config.toml` key. Every BlueZ discovery stop can be
 rejected by the kernel when its own LE window has just ended. BlueZ 5.88 and
 later treat that as stopped; on earlier releases one rejected stop leaves
 `bluetoothd` reporting discovery with nothing scanning until it is restarted.
+A scanner start that has not answered within its 2 second transition timeout
+is not cancelled: the same start is awaited for up to 30 seconds more, and the
+journal reports when it completes. A start still pending after that closes the
+collector as before.
 The optional flat key `scan_silence_seconds` defaults to `15` positive
 seconds and sets the all-device receive-fault threshold; pendant absence does
 not count as a scan fault.

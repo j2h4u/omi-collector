@@ -32,7 +32,7 @@ def test_default_config_is_hierarchical_and_immutable() -> None:
     assert DEFAULT_CONFIG.presence.scan_silence_seconds == 15.0
     assert DEFAULT_CONFIG.presence.scan_window_seconds == 25
     assert isinstance(DEFAULT_CONFIG.presence.scan_window_seconds, int)
-    assert DEFAULT_CONFIG.presence.scan_pause_seconds == 35
+    assert DEFAULT_CONFIG.presence.scan_pause_seconds == 0
     assert isinstance(DEFAULT_CONFIG.presence.scan_pause_seconds, int)
     assert DEFAULT_CONFIG.presence.drain_cooldown_seconds == 900.0
     assert DEFAULT_CONFIG.presence.arrival_stability_seconds == 30.0

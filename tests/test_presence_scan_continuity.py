@@ -209,7 +209,7 @@ def test_target_with_fresh_radio_pairs_requires_30_second_stability() -> None:
     asyncio.run(scenario())
 
 
-def test_default_duty_cycle_stops_after_window_and_restarts_after_pause() -> None:
+def test_configured_duty_cycle_stops_after_window_and_restarts_after_pause() -> None:
     async def scenario() -> None:
         clock = ManualClock()
         observer = FakeObserver(clock)
@@ -628,3 +628,27 @@ def test_recycle_stop_failure_raises_the_scan_stop_error(caplog: pytest.LogCaptu
     with caplog.at_level(logging.WARNING):
         asyncio.run(scenario())
     assert "BLE scan stop failed (generation 0): OSError: scanner stop refused" in caplog.text
+
+
+def test_default_policy_keeps_one_continuous_session() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+        observer = FakeObserver(clock)
+        scheduler = PresenceScheduler(observer, policy=PresencePolicy(), clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        try:
+            await _wait_for_events(observer, 1)
+            await _settle()
+            for _ in range(600):
+                observer.emit(ScanRadioActivity(clock()))
+                clock.advance(1.0)
+                await _settle()
+
+            assert observer.events == ["start"]
+            assert not waiter.done()
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())

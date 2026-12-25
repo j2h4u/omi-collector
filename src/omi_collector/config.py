@@ -82,7 +82,7 @@ class PresenceConfig:
     arrival_max_gap_seconds: float = 10.0
     scan_silence_seconds: float = 15.0
     scan_window_seconds: int = 25
-    scan_pause_seconds: int = 35
+    scan_pause_seconds: int = 0
     scan_transition_seconds: float = 2.0
     max_scan_recheck_seconds: float = 300.0
     max_drain_cooldown_seconds: float = 900.0

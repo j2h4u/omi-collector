@@ -106,6 +106,8 @@ def _parse_settings(document: dict[str, object]) -> tuple[str, CollectorConfig]:
         "presence_arrival_stability_seconds",
         "presence_arrival_max_gap_seconds",
         "scan_silence_seconds",
+        "scan_window_seconds",
+        "scan_pause_seconds",
     }
     required = {"pendant_address", "bundle_min_audio_seconds"}
     if not isinstance(document, dict):
@@ -148,7 +150,7 @@ def _parse_settings(document: dict[str, object]) -> tuple[str, CollectorConfig]:
     except ValueError as error:
         raise StorageLayoutError(f"bundle settings are invalid: {error}") from error
     runtime_config = _scan_silence_config(document, runtime_config)
-    return address, runtime_config
+    return address, _scan_cadence_config(document, runtime_config)
 
 
 def _scan_silence_config(document: dict[str, object], config: CollectorConfig) -> CollectorConfig:
@@ -159,6 +161,23 @@ def _scan_silence_config(document: dict[str, object], config: CollectorConfig) -
         return replace(config, presence=replace(config.presence, scan_silence_seconds=silence))
     except ValueError as error:
         raise StorageLayoutError(f"scan_silence_seconds is invalid: {error}") from error
+
+
+def _scan_cadence_config(document: dict[str, object], config: CollectorConfig) -> CollectorConfig:
+    cadence_keys = {"scan_window_seconds", "scan_pause_seconds"}
+    present = cadence_keys & document.keys()
+    if not present:
+        return config
+    cadence = {key: document[key] for key in present}
+    try:
+        # PresenceConfig owns the type and range rules of both keys and names the key at fault.
+        updated = replace(config, presence=replace(config.presence, **cadence))
+    except ValueError as error:
+        raise StorageLayoutError(f"scan cadence is invalid: {error}") from error
+    if "scan_window_seconds" in present and updated.presence.scan_pause_seconds <= 0:
+        # A window only shapes a pause; alone it would be accepted and silently do nothing.
+        raise StorageLayoutError("scan_window_seconds requires a positive scan_pause_seconds")
+    return updated
 
 
 def _number_fields(document: dict[str, object], keys: set[str]) -> dict[str, float]:

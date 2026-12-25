@@ -7,6 +7,7 @@ from collections.abc import Callable
 import pytest
 
 from omi_collector.capture.application.ble_scan_health import (
+    ScanDeadline,
     ScanHealthMonitor,
     ScanIncidentContext,
     ScanRadioActivity,
@@ -233,7 +234,13 @@ def test_scheduler_prepares_diagnostics_before_scan_and_opens_on_all_device_sile
             assert incident.active_seconds == 180.0
             assert incident.bleak_callbacks == 0
             assert incident.threshold_seconds == 180.0
-            assert monitor.next_deadline is None
+
+            # the silent session is recycled; the next generation arms a deadline of its own
+            async with asyncio.timeout(1.0):
+                while events.count("start") < 2:
+                    await asyncio.sleep(0)
+            assert events[:4] == ["prepare:0", "start", "stop", "close:0"]
+            assert len(sink.opened) == 1
         finally:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
@@ -978,3 +985,130 @@ def test_scan_failure_log_names_the_underlying_bluez_error(operation: str, caplo
 
     assert f"BLE scan {operation} failed (generation 1)" in caplog.text
     assert "org.bluez.Error.InProgress" in caplog.text
+
+
+def test_scan_deadline_distinguishes_a_fresh_silence_episode_from_recorded_silence() -> None:
+    async def scenario() -> None:
+        now = [0.0]
+        sink = FakeSink()
+        monitor = ScanHealthMonitor(sink, FakeDiagnostics(), 10.0, clock=lambda: now[0])
+
+        assert await monitor.check_deadline() is None
+
+        await monitor.prepare(0)
+        monitor.scan_started(0, 0.0)
+        now[0] = 5.0
+        assert await monitor.check_deadline() is None
+
+        now[0] = 10.0
+        assert await monitor.check_deadline() is ScanDeadline.RECYCLE
+        assert [context.reason for context in sink.opened] == ["scan_silence"]
+
+        # the recycled generation stays silent: the same episode goes on, nothing new to recycle
+        monitor.scan_stopping(0)
+        await monitor.scan_stopped(0)
+        await monitor.prepare(1)
+        monitor.scan_started(1, now[0])
+        now[0] += 10.0
+        assert await monitor.check_deadline() is ScanDeadline.SILENCE
+        assert [context.reason for context in sink.opened] == ["scan_silence", "scan_silence"]
+
+        # radio ends the episode; the next outage is a fresh one
+        now[0] += 0.5
+        assert monitor.radio_activity(1, now[0])
+        await monitor.flush_recovery()
+        assert sink.resolved == [(1, "advertisements_resumed")]
+        now[0] += 10.0
+        assert await monitor.check_deadline() is ScanDeadline.RECYCLE
+
+    asyncio.run(scenario())
+
+
+def test_scan_deadline_reports_a_persistence_retry_without_a_second_recycle() -> None:
+    async def scenario() -> None:
+        now = [0.0]
+
+        class FailOnce(FakeSink):
+            failures = 1
+
+            async def open(self, context: ScanIncidentContext) -> None:
+                if self.failures:
+                    self.failures -= 1
+                    raise OSError("state database busy")
+                await super().open(context)
+
+        sink = FailOnce()
+        monitor = ScanHealthMonitor(sink, FakeDiagnostics(), 10.0, clock=lambda: now[0])
+        await monitor.prepare(0)
+        monitor.scan_started(0, 0.0)
+
+        now[0] = 10.0
+        # the recycle is decided by the silence, not by the fate of the incident write
+        assert await monitor.check_deadline() is ScanDeadline.RECYCLE
+        assert await monitor.check_deadline() is None
+        now[0] += 1.0
+        assert await monitor.check_deadline() is ScanDeadline.RETRY
+        assert len(sink.opened) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("packet_at", "expected", "resolved"),
+    [(10.5, ScanDeadline.SILENCE, [(0, "advertisements_resumed")]), (9.9, ScanDeadline.RECYCLE, [])],
+)
+def test_only_newer_radio_during_silence_persistence_prevents_a_recycle(
+    packet_at: float, expected: ScanDeadline, resolved: list[tuple[int, str]]
+) -> None:
+    async def scenario() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        now = [10.0]
+
+        class BlockingSink(FakeSink):
+            async def open(self, context: ScanIncidentContext) -> None:
+                entered.set()
+                await release.wait()
+                await super().open(context)
+
+        sink = BlockingSink()
+        monitor = ScanHealthMonitor(sink, FakeDiagnostics(), 10.0, clock=lambda: now[0])
+        await monitor.prepare(0)
+        monitor.scan_started(0, 0.0)
+        checking = asyncio.create_task(monitor.check_deadline())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+            # a packet arrives while the incident is being written; only a newer one proves life
+            assert not monitor.radio_activity(0, packet_at)
+            release.set()
+
+            assert await checking is expected
+            await monitor.flush_recovery()
+            assert sink.resolved == resolved
+        finally:
+            release.set()
+            await asyncio.gather(checking, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_start_failure_does_not_spend_the_silence_episode() -> None:
+    async def scenario() -> None:
+        now = [0.0]
+        sink = FakeSink()
+        monitor = ScanHealthMonitor(sink, FakeDiagnostics(), 10.0, clock=lambda: now[0])
+        await monitor.prepare(0)
+        monitor.scan_started(0, 0.0)
+        await monitor.scan_start_failed(0, OSError("adapter refused"))
+        assert [context.reason for context in sink.opened] == ["scan_start_failed"]
+
+        # the retried scanner is the first silent one of this episode
+        now[0] = 5.0
+        await monitor.prepare(1)
+        monitor.scan_started(1, now[0])
+        now[0] += 10.0
+        assert await monitor.check_deadline() is ScanDeadline.RECYCLE
+        assert [context.reason for context in sink.opened] == ["scan_start_failed", "scan_silence"]
+
+    asyncio.run(scenario())

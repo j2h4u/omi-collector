@@ -271,9 +271,15 @@ stable incident ID, open/resolved status, reason, detection time, and optional
 resolution time. It omits diagnostic details. The fixed host adapter is
 expected to observe ambient Bluetooth advertisements continuously: zero
 advertisements for 15 seconds while scanning is expected indicates a scan
-fault. Pendant absence is normal; GATT work is excluded. The initial behavior records bounded evidence and does not restart
-the scanner automatically. A resolved incident remains visible as the latest
-summary until another incident replaces it.
+fault. Pendant absence is normal; GATT work is excluded. On silence the
+collector restarts its own discovery session once; the episode ends when any
+advertisement is observed. If silence persists, the incident stays open and
+nothing restarts again. A restart begins a fresh scan window and costs one
+extra discovery stop; sparse or flapping radio costs at most one restart per
+silence threshold. A stop that fails during the restart fails the collector
+exactly like any other scanner stop failure. It never restarts Bluetooth
+services. A resolved incident remains visible as the latest summary until
+another incident replaces it.
 `storage` is `null` until an explicit pendant storage-not-ready acknowledgement.
 It contains only the stable incident ID, open/resolved
 status, detection time, and optional resolution time. A later valid `INFO`

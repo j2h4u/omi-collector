@@ -324,3 +324,58 @@ def test_duty_cycle_preserves_scan_silence_detection() -> None:
             await scheduler.close()
 
     asyncio.run(scenario())
+
+
+def test_start_raising_during_join_is_a_soft_failure_with_real_error() -> None:
+    async def scenario() -> None:
+        clock = ManualClock()
+
+        class LateRefusal(FakeObserver):
+            starts = 0
+
+            async def start(self, callback: Callable[[object], object]) -> None:
+                self.starts += 1
+                if self.starts == 1:
+                    # longer than the transition timeout: the scheduler joins the same start
+                    await asyncio.sleep(0.05)
+                    raise OSError("adapter refused late")
+                await super().start(callback)
+
+        observer = LateRefusal(clock)
+        sink = IncidentSink()
+        monitor = ScanHealthMonitor(sink, SilentDiagnostics(), 15.0, clock=clock)
+        policy = PresencePolicy(scan_transition_seconds=0.01, arrival_stability_seconds=0.001)
+        scheduler = PresenceScheduler(observer, policy=policy, scan_health=monitor, clock=clock, sleep=clock.sleep)
+        waiter = asyncio.create_task(scheduler.wait_for_attempt())
+        candidate = object()
+        try:
+            async with asyncio.timeout(2.0):
+                while not sink.opened:
+                    await asyncio.sleep(0)
+            await _wait_for_events(observer, 1)
+            await _settle()
+            assert sink.opened[0].reason == "scan_start_failed"
+            assert sink.opened[0].error_kind == "OSError"
+            assert observer.events == ["stop"]
+            assert not waiter.done()
+
+            # a real error is a soft failure: the state machine retries with a fresh scanner generation
+            clock.advance(300.0)
+            await _wait_for_events(observer, 2)
+            assert observer.events == ["stop", "start"]
+            callback = observer.callbacks[-1]
+            for _ in range(2):
+                clock.advance(0.01)
+                callback(ScanRadioActivity(clock()))
+                callback(PresenceAdvertisement(candidate, None))
+                await _settle()
+
+            wake = await asyncio.wait_for(waiter, timeout=2.0)
+            assert isinstance(wake, PresenceWake)
+            assert wake.candidate is candidate
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await scheduler.close()
+
+    asyncio.run(scenario())

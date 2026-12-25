@@ -24,6 +24,9 @@ from .storage_fault import FatalInternalAudioStorageError
 
 # Hard safety cap after the short transition timeout; this is not a BlueZ limit.
 _SCAN_STOP_RECOVERY_SECONDS = 30.0
+# A start that outlives its transition timeout is still the same pending operation; cancelling it
+# would leave the scanner state uncertain, so it is joined for up to this long more instead.
+_SCAN_START_RECOVERY_SECONDS = 30.0
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -412,6 +415,7 @@ class PresenceScheduler:
                 self._observer.start(lambda observation: self._receive_advertisement(generation, observation)),
                 policy=self._policy,
                 operation="start",
+                join_seconds=_SCAN_START_RECOVERY_SECONDS,
             )
         except asyncio.CancelledError, FatalInternalAudioStorageError:
             await self._cleanup_interrupted_start(generation)
@@ -645,20 +649,51 @@ def _wake(trigger: machine.AttemptTrigger) -> PresenceWake:
     )
 
 
+async def _join_same_operation(
+    task: asyncio.Task[object], *, operation: str, started: float, timeout: float, join_seconds: float
+) -> bool:
+    """Keep waiting for an operation that outlived its transition timeout instead of cancelling it."""
+    _LOGGER.info(
+        "presence scanner %s exceeded transition timeout after %.3fs; joining the same operation",
+        operation,
+        timeout,
+    )
+    done, _ = await asyncio.wait({task}, timeout=join_seconds)
+    if not done:
+        _LOGGER.warning(
+            "presence scanner %s still pending %.3fs after it began (recovery cap %.3fs)",
+            operation,
+            time.monotonic() - started,
+            join_seconds,
+        )
+    else:
+        _LOGGER.info("presence scanner %s completed %.3fs after it began", operation, time.monotonic() - started)
+    return bool(done)
+
+
 async def _transition(
     awaitable: object,
     *,
     policy: PresencePolicy,
     operation: str,
     timeout_seconds: float | None = None,
+    join_seconds: float | None = None,
 ) -> None:
-    """Bound scanner transitions and detach only cancellation-uncertain work."""
+    """Bound scanner transitions, joining a slow one before detaching cancellation-uncertain work."""
     if not inspect.isawaitable(awaitable):
         return
     timeout = policy.scan_transition_seconds if timeout_seconds is None else timeout_seconds
     task = asyncio.ensure_future(awaitable)
+    started = time.monotonic()
+    bounded = timeout
     try:
         done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done and join_seconds is not None:
+            bounded += join_seconds
+            if await _join_same_operation(
+                task, operation=operation, started=started, timeout=timeout, join_seconds=join_seconds
+            ):
+                done = {task}
     except asyncio.CancelledError:
         if not await _cancel_bounded(cast(asyncio.Task[object], task), policy):
             task.add_done_callback(_consume_task)
@@ -668,7 +703,7 @@ async def _transition(
         if not await _cancel_bounded(cast(asyncio.Task[object], task), policy):
             task.add_done_callback(_consume_task)
             raise PresenceScanTransitionError(f"presence scanner {operation} cancellation is uncertain")
-        raise _PresenceTransitionTimeoutError(f"presence scanner {operation} timed out after {timeout:g}s")
+        raise _PresenceTransitionTimeoutError(f"presence scanner {operation} timed out after {bounded:g}s")
     task.result()
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.12](https://github.com/j2h4u/omi-collector/compare/v1.2.11...v1.2.12) (2026-12-25)
+
+
+### Fixes
+
+* **presence:** join a slow scanner start before cancelling it ([#429](https://github.com/j2h4u/omi-collector/issues/429)) ([ece442c](https://github.com/j2h4u/omi-collector/commit/ece442ce7b9a46dcda037eb56079721ddf74116a))
+
+
+### CI
+
+* **qa:** give the full-suite gate a realistic time budget ([#430](https://github.com/j2h4u/omi-collector/issues/430)) ([d4e7211](https://github.com/j2h4u/omi-collector/commit/d4e7211e57fac7fef1e0ced2dec518b15e10f3af))
+
 ## [1.2.11](https://github.com/j2h4u/omi-collector/compare/v1.2.10...v1.2.11) (2026-12-24)
 
 

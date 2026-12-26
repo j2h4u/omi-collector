@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.3.2](https://github.com/j2h4u/omi-collector/compare/v1.3.1...v1.3.2) (2026-12-26)
+
+
+### Build
+
+* **deps:** bump python:3.14-slim to the current image ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+* pin the build requirements ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+
+
+### Maintenance
+
+* ignore the legacy clone report directory and run CodeQL monthly ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+* **lint:** move preview complexity and print rules into the config ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+
+
+### CI
+
+* **release:** bound PR titles and accept Dependabot scopes ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+
+
+### Documentation
+
+* record template parity and repair stale recipe names ([360d956](https://github.com/j2h4u/omi-collector/commit/360d9565043d3e114ad043f48f5b6c853574fcbb))
+
 ## [1.3.1](https://github.com/j2h4u/omi-collector/compare/v1.3.0...v1.3.1) (2026-12-25)
 
 

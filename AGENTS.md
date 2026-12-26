@@ -10,6 +10,18 @@ or layers solely for structure. Preserve business invariants, effect order,
 transactions, and cancellation behavior. Test observable behavior at these
 boundaries. Use the `stratified-design` skill when available.
 
+## Template parity
+
+`python-docker-service-template` is the reference for tooling names and checks. Last
+compared on 2026-12-26 against template `ef73ff7` (`v0.6.0-2-gef73ff7`); adopted then: pinned
+build requirements, the Ruff preview selections in the main configuration, the PR
+title rules, the monthly CodeQL schedule and the current `python:3.14-slim` digest.
+Deliberate divergences: Tach uses an explicit per-module graph instead of layers,
+documentation-only changes skip the heavy CI jobs through the classifier instead of
+`paths-ignore`, and mutation testing is the project's own campaign outside
+`just gate-full`. No Radon complexity ceiling is enforced yet: the CRAP gate is the
+only complexity gate; a ceiling is an open operator decision (OMIC-264).
+
 ## Verification
 
 This project uses hard gates. Do not weaken, skip, or locally suppress them to

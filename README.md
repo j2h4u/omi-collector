@@ -487,7 +487,7 @@ are available via `just report-fitness` (requires `jq`).
 
 Release-please opens a release PR from merged Conventional Commits. Use `feat:`
 for a minor release, `fix:` for a patch, and `!` for a breaking release. Run
-`just release-check` before opening a releasable PR; multi-commit squash PRs
+`just check-release-metadata` before opening a releasable PR; multi-commit squash PRs
 need a `BEGIN_COMMIT_OVERRIDE` / `END_COMMIT_OVERRIDE` block in their body.
 The repository uses the PR title as the squash commit subject and drops commit
 bodies. The release check requires an override block when a discarded commit

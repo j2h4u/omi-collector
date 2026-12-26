@@ -56,6 +56,7 @@ target-version = "py314"
 extend-exclude = [".planning"]
 
 [tool.ruff.lint]
+preview = true
 explicit-preview-rules = true
 select = [
     "E4",
@@ -87,13 +88,19 @@ select = [
     "S",
     "C90",
     "PLR09",
+    "PLR0914",
+    "PLR0916",
+    "PLR0917",
     "PLR17",
     "PLR2004",
+    "T20",
 ]
 ignore = ["ISC001"]
 
 [tool.ruff.lint.per-file-ignores]
+"scripts/**" = ["T20"]
 "tests/**" = [
+    "T20",
     "DTZ",
     "PERF401",
     "PLR2004",

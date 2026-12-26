@@ -23,17 +23,7 @@ gate-lock:
 # Lint with ruff across the whole repo.
 [group("Gates")]
 gate-lint:
-    uv run ruff check --preview src scripts tests
-
-# Check preview-only complexity/refactor rules explicitly.
-[group("Checks on demand")]
-check-preview-complexity:
-    uv run ruff check --preview --select PLR0914,PLR0916,PLR0917 src scripts tests
-
-# Check production code for accidental debug prints.
-[group("Checks on demand")]
-check-production-prints:
-    uv run ruff check --preview --select T20 src/omi_collector
+    uv run ruff check src scripts tests
 
 # Check formatting without writing.
 [group("Gates")]
@@ -141,7 +131,7 @@ fix:
 
 # Static quality gate.
 [group("Gates")]
-gate-static: gate-format gate-lint check-preview-complexity check-production-prints gate-lock gate-types gate-types-tests gate-import-contracts gate-module-boundaries gate-workflows gate-supply-chain-pins gate-suppression-budget gate-clones gate-deps-usage gate-compile gate-dead-code gate-package-smoke
+gate-static: gate-format gate-lint gate-lock gate-types gate-types-tests gate-import-contracts gate-module-boundaries gate-workflows gate-supply-chain-pins gate-suppression-budget gate-clones gate-deps-usage gate-compile gate-dead-code gate-package-smoke
 
 # Unit tests.
 [group("Checks on demand")]

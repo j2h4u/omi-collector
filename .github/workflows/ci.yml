@@ -183,7 +183,11 @@ jobs:
         run: |
           set -euo pipefail
           uv run python scripts/validate_release_config.py
-          uv run python scripts/validate_pr_title.py --title "${PR_TITLE}"
+          title_args=()
+          if [[ "${PR_AUTHOR}" == 'dependabot[bot]' ]]; then
+            title_args+=(--allow-long-title)
+          fi
+          uv run python scripts/validate_pr_title.py --title "${PR_TITLE}" "${title_args[@]}"
           uv run python -m scripts.validate_pr_commits --base-sha "${BASE_SHA}" --head-sha "${HEAD_SHA}" --title-only-squash
           if [[ "${HEAD_REF}" == "${RELEASE_BRANCH}" &&
                 "${HEAD_REPO}" == "${GITHUB_REPOSITORY}" &&

@@ -15,7 +15,14 @@ dependencies = [
 omi-collector = "omi_collector.cli:app"
 
 [build-system]
-requires = ["hatchling"]
+requires = [
+    "hatchling==1.33.0",
+    "packaging==26.2",
+    "pathspec==1.1.1",
+    "pluggy==1.6.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -49,6 +56,7 @@ target-version = "py314"
 extend-exclude = [".planning"]
 
 [tool.ruff.lint]
+preview = true
 explicit-preview-rules = true
 select = [
     "E4",
@@ -80,13 +88,19 @@ select = [
     "S",
     "C90",
     "PLR09",
+    "PLR0914",
+    "PLR0916",
+    "PLR0917",
     "PLR17",
     "PLR2004",
+    "T20",
 ]
 ignore = ["ISC001"]
 
 [tool.ruff.lint.per-file-ignores]
+"scripts/**" = ["T20"]
 "tests/**" = [
+    "T20",
     "DTZ",
     "PERF401",
     "PLR2004",

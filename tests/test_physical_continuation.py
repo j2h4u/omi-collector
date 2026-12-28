@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-from omi_collector.capture.adapters import physical_stage, ready_bundles, ready_v2_stage
+from omi_collector.capture.adapters import physical_stage, ready_admission, ready_bundles, ready_cohort, ready_v2_stage
 from omi_collector.capture.adapters.collector_state_db import StateDB, StateKind
 from omi_collector.capture.adapters.internal_audio_store import InternalAudioStore
 from omi_collector.capture.adapters.physical_audio import prepare_physical_audio
@@ -379,6 +379,68 @@ def _publish_multi_group_physical(db: StateDB, store: InternalAudioStore, root: 
     return stage.stage_id
 
 
+def _reserve_legacy_first_group(
+    store: InternalAudioStore,
+    root: Path,
+    repeat: ready_bundles.SqlitePublicationSource,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reserve the first group in the v1 shape produced before sentinel gaps were internal boundaries."""
+    original = ready_cohort.prepare_v2_group
+
+    def prepare_legacy_group(
+        slices: tuple[ready_admission.TypedSlice, ...],
+        page_limit: int,
+        clock: ClockState,
+        frontier: ready_v2_stage.V2Frontier | None,
+        physical: tuple[tuple[ready_v2_stage.FrozenSalvageLeg, ...], StateDB | None],
+    ) -> ready_v2_stage.V2PreparedGroup:
+        assert len(slices) == 1 and (slices[0].start_sequence, slices[0].next_sequence) == (200, 202)
+        first = ready_admission.crop_typed_slice(slices[0], 200, 201, page_limit)
+        return original((first,), page_limit, clock, frontier, physical)
+
+    def stop_before_materialization(*_args: object, **_kwargs: object) -> object:
+        raise ready_bundles.ReadyBundleError("legacy stage reserved")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ready_cohort, "prepare_v2_group", prepare_legacy_group)
+        patch.setattr(ready_v2_stage, "materialize_v2_stage_with_failure_latch", stop_before_materialization)
+        with pytest.raises(ready_bundles.ReadyBundleError, match="legacy stage reserved"):
+            ready_bundles.finalize_public_audio_v2(store, (repeat,), root, _options(ClockState(), 202, threshold=3600))
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        row = cast(tuple[bytes], connection.execute("SELECT descriptor FROM ready_v2_output_stage").fetchone())
+        descriptor = cast(dict[str, object], json.loads(row[0]))
+        cohort = cast(
+            tuple[object, ...] | None,
+            connection.execute("SELECT lifecycle,cursor FROM publication_cohort WHERE lifecycle='staging'").fetchone(),
+        )
+        proof = cast(
+            tuple[object, ...] | None,
+            connection.execute(
+                "SELECT lifecycle,record_count FROM ready_replay_proof WHERE lifecycle='staging'"
+            ).fetchone(),
+        )
+    assert descriptor["format"] == "omi-audio-v2-private-descriptor-v1"
+    physical = cast(dict[str, object], descriptor["physical"])
+    assert (physical["start_sequence"], physical["next_sequence"]) == (200, 201)
+    assert cohort is not None and tuple(cohort) == ("staging", 0)
+    assert proof is not None and tuple(proof) == ("staging", 1)
+
+
+def _assert_partial_continuation(db: StateDB, proposal: ready_v2_stage.V2Commit, stage_id: str) -> None:
+    assert db.get(StateKind.PHYSICAL_CONTINUATION, stage_id) is None
+    entry = db.get(StateKind.READY_PUBLICATION, proposal.stage.artifact_id)
+    assert entry is not None and (entry["start_sequence"], entry["next_sequence"]) == (200, 201)
+    with closing(db.open_connection(read_only=True)) as connection:
+        row = cast(
+            tuple[object, ...] | None,
+            connection.execute(
+                "SELECT lifecycle,cursor FROM publication_cohort WHERE cohort_id=?", (proposal.cohort.cohort_id,)
+            ).fetchone(),
+        )
+    assert row is not None and tuple(row) == ("accepted", 1)
+
+
 @pytest.mark.parametrize("sqlite_ambiguous", [False, True])
 def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sqlite_ambiguous: bool
@@ -390,6 +452,9 @@ def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
     with InternalAudioStore(db) as store:
         stage_id = _publish_multi_group_physical(db, store, root)
         _classify(db, frozenset({"a" * 32}))
+        repeat = ready_bundles.SqlitePublicationSource(store, "b" * 32)
+        _reserve_legacy_first_group(store, root, repeat, monkeypatch)
+    with InternalAudioStore(StateDB(db.path)) as store:
         repeat = ready_bundles.SqlitePublicationSource(store, "b" * 32)
         original = ready_v2_stage.commit_v2_stage_once
         original_inspect = ready_v2_stage.inspect_v2_commit
@@ -408,7 +473,7 @@ def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
             original(audio_store, proposal)
             calls += 1
             if calls == 1:
-                assert db.get(StateKind.PHYSICAL_CONTINUATION, stage_id) is None
+                _assert_partial_continuation(db, proposal, stage_id)
                 raise OSError("first response lost")
             if calls == 2:
                 if sqlite_ambiguous:
@@ -434,18 +499,28 @@ def test_repeat_receipt_waits_for_last_group_and_survives_lost_commit_response(
                     ready_bundles.finalize_public_audio_v2(
                         store, (repeat,), root, _options(ClockState(), 202, threshold=3600)
                     )
-        receipt = db.get(StateKind.PHYSICAL_CONTINUATION, stage_id)
-        assert receipt is not None
-        last_id = cast(str, receipt["last_artifact_id"])
-        entry = db.get(StateKind.READY_PUBLICATION, last_id)
-        assert entry is not None
-        checkpoint = _checkpoint(tmp_path, [{"id": last_id, "audio_sha256": cast(str, entry["audio_sha256"])}])
-        ready_bundles.retire_acknowledged_public_audio_v2(root, db, checkpoint)
-        ledger_before = db.list(StateKind.READY_PUBLICATION)
-        assert not ready_bundles.finalize_public_audio_v2(store, (), root, _options(ClockState(), 202)).published
-        assert (
-            db.get(StateKind.PHYSICAL_CONTINUATION, stage_id) == receipt
-            and len(db.list(StateKind.PHYSICAL_CONTINUATION)) == 1
-        )
-        assert db.list(StateKind.READY_PUBLICATION) == ledger_before
-        assert sum(item_id != "frontier" for item_id, _ in ledger_before) == 4
+        _assert_completed_continuation(db, store, root, tmp_path, stage_id)
+
+
+def _assert_completed_continuation(
+    db: StateDB,
+    store: InternalAudioStore,
+    root: Path,
+    tmp_path: Path,
+    stage_id: str,
+) -> None:
+    receipt = db.get(StateKind.PHYSICAL_CONTINUATION, stage_id)
+    assert receipt is not None
+    last_id = cast(str, receipt["last_artifact_id"])
+    entry = db.get(StateKind.READY_PUBLICATION, last_id)
+    assert entry is not None
+    checkpoint = _checkpoint(tmp_path, [{"id": last_id, "audio_sha256": cast(str, entry["audio_sha256"])}])
+    ready_bundles.retire_acknowledged_public_audio_v2(root, db, checkpoint)
+    ledger_before = db.list(StateKind.READY_PUBLICATION)
+    assert not ready_bundles.finalize_public_audio_v2(store, (), root, _options(ClockState(), 202)).published
+    assert (
+        db.get(StateKind.PHYSICAL_CONTINUATION, stage_id) == receipt
+        and len(db.list(StateKind.PHYSICAL_CONTINUATION)) == 1
+    )
+    assert db.list(StateKind.READY_PUBLICATION) == ledger_before
+    assert sum(item_id != "frontier" for item_id, _ in ledger_before) == 4

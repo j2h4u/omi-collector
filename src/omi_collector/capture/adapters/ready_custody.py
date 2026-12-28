@@ -33,6 +33,7 @@ from .ready_ledger import (
     v2_byte_span_projection,
     v2_frontier_from_payload,
 )
+from .salvage_projection import SALVAGE_PROOF_FORMAT, salvage_leg_from_payload, salvage_proof_root
 from .staging_contract import FatalInternalAudioStorageError
 
 V2_REPLAY_PROOF_COLUMNS = 14
@@ -177,29 +178,31 @@ def _ready_start(source: ReadySource) -> int:
 
 def v2_descriptor_basis(
     descriptor: bytes,
-) -> tuple[ClockState, V2Frontier | None, V2Frontier, str]:
+) -> tuple[ClockState, V2Frontier | None, V2Frontier | None, str]:
     try:
         value = cast(object, json.loads(descriptor))
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as error:
         raise ReadyBundleError("v2 stage descriptor is invalid") from error
     if not _is_dict(value) or canonical_json(value) != descriptor:
         raise ReadyBundleError("v2 stage descriptor is invalid")
-    if (
-        set(value)
-        != {
-            "format",
-            "config_sha256",
-            "projector",
-            "clock_state",
-            "physical",
-            "sources",
-            "record_projection_sha256",
-            "initial_frontier",
-            "final_frontier",
-        }
-        or value.get("format") != "omi-audio-v2-private-descriptor-v1"
-        or value.get("projector") != "public-time-facts-v1"
-    ):
+    fields = {
+        "format",
+        "config_sha256",
+        "projector",
+        "clock_state",
+        "physical",
+        "sources",
+        "record_projection_sha256",
+        "initial_frontier",
+        "final_frontier",
+    }
+    if value.get("format") == "omi-audio-v2-private-descriptor-v2":
+        fields.add("salvage")
+        if not isinstance(value.get("salvage"), list) or not value["salvage"]:
+            raise ReadyBundleError("v2 stage descriptor is invalid")
+    elif value.get("format") != "omi-audio-v2-private-descriptor-v1":
+        raise ReadyBundleError("v2 stage descriptor is invalid")
+    if set(value) != fields or value.get("projector") != "public-time-facts-v1":
         raise ReadyBundleError("v2 stage descriptor is invalid")
     initial_value = value.get("initial_frontier")
     final_value = value.get("final_frontier")
@@ -207,14 +210,20 @@ def v2_descriptor_basis(
     projection_sha256 = value.get("record_projection_sha256")
     if initial_value is not None and not _is_mapping(initial_value):
         raise ReadyBundleError("v2 stage descriptor frontier is invalid")
-    if not _is_mapping(final_value) or not _is_dict(clock_value) or not is_sha256(projection_sha256):
+    pure_salvage = value.get("format") == "omi-audio-v2-private-descriptor-v2" and value.get("physical") is None
+    if (
+        (not _is_mapping(final_value) and not (pure_salvage and final_value is None))
+        or not _is_dict(clock_value)
+        or not is_sha256(projection_sha256)
+    ):
         raise ReadyBundleError("v2 stage descriptor frontier is invalid")
     try:
         clock_state = ClockState.from_payload(cast(dict[str, object], clock_value))
     except ClockStateError as error:
         raise ReadyBundleError("v2 stage clock basis is invalid") from error
     initial = None if initial_value is None else v2_frontier_from_payload(initial_value, allow_physical_marker=True)
-    return clock_state, initial, v2_frontier_from_payload(final_value), cast(str, projection_sha256)
+    final = None if final_value is None else v2_frontier_from_payload(cast(Mapping[str, object], final_value))
+    return clock_state, initial, final, cast(str, projection_sha256)
 
 
 def read_v2_ready_source(
@@ -311,6 +320,35 @@ def v2_active_proof(row: tuple[object, ...], artifact_id: str, entry: Mapping[st
         expected_content,
     ):
         raise ReadyDurabilityFatalError("active v2 replay proof conflicts with its ledger")
+    if entry.get("lineage_kind") == "salvage_only":
+        descriptor = cast(dict[str, object], json.loads(proof_row.descriptor))
+        values = descriptor.get("salvage")
+        if not isinstance(values, list):
+            raise ReadyDurabilityFatalError("salvage proof descriptor is invalid")
+        legs = tuple(salvage_leg_from_payload(item) for item in cast(list[object], values))
+        root = salvage_proof_root(legs)
+        if (
+            (proof_row.record_count, proof_row.records_sha256, proof_row.page_index, proof_row.packed_runs)
+            != (len(legs), root.hex(), root, SALVAGE_PROOF_FORMAT)
+            or descriptor.get("physical") is not None
+            or descriptor.get("sources") != []
+        ):
+            raise ReadyDurabilityFatalError("salvage proof is invalid")
+        return ReplayProof(
+            artifact_id,
+            "active",
+            proof_row.stage_id,
+            proof_row.owner,
+            proof_row.record_count,
+            proof_row.records_sha256,
+            proof_row.manifest_sha256,
+            proof_row.page_index,
+            proof_row.packed_runs,
+            proof_row.descriptor,
+            proof_row.content_sha256,
+            (),
+            (),
+        )
     index = unpack_page_index(proof_row.page_index, record_count=proof_row.record_count)
     runs = unpack_normalization_runs(proof_row.packed_runs, record_count=proof_row.record_count)
     return ReplayProof(
@@ -454,10 +492,13 @@ def extend_v2_custody(
     entry = entries.get(stage.artifact_id)
     if entry is None or entry != expected_entry:
         raise ReadyBundleError("v2 committed ledger entry changed")
-    source = read_v2_ready_source(result.path, entry)
+    source = None if entry.get("lineage_kind") == "salvage_only" else read_v2_ready_source(result.path, entry)
+    if source is None:
+        _require_v2_ready_files(result.path, entry)
     rows = {cast(str, row[0]): row for row in v2_replay_proof_rows(state_db)}
     if stage.artifact_id not in rows:
         raise ReadyDurabilityFatalError("v2 committed replay proof is missing")
+    _require_no_salvage_proof_pages(state_db, {stage.artifact_id: entry})
     try:
         proof = v2_active_proof(rows[stage.artifact_id], stage.artifact_id, entry)
     except (ReadyBundleError, ValueError, TypeError, IndexError) as error:
@@ -473,7 +514,9 @@ def extend_v2_custody(
         raise ReadyBundleError("v2 ready custody changed during authentication")
     custody = TypedReadyCustody(
         state_db,
-        tuple(sorted((*previous.custody.active, source), key=_ready_start)),
+        previous.custody.active
+        if source is None
+        else tuple(sorted((*previous.custody.active, source), key=_ready_start)),
         entries,
         {**previous.custody.proofs, stage.artifact_id: proof},
     )
@@ -510,14 +553,14 @@ def v2_ready_custody(
     if {path.name for path in paths} != active_ids:
         raise ReadyBundleError("v2 ready files do not match the active publication ledger")
     for path in paths:
-        if entries[path.name].get("lineage_kind") == "physical_byte_span":
+        if entries[path.name].get("lineage_kind") in {"physical_byte_span", "salvage_only"}:
             _require_v2_ready_files(path, entries[path.name], should_defer)
     active = tuple(
         sorted(
             (
                 read_v2_ready_source(path, entries[path.name], should_defer)
                 for path in paths
-                if entries[path.name].get("lineage_kind") != "physical_byte_span"
+                if entries[path.name].get("lineage_kind") not in {"physical_byte_span", "salvage_only"}
             ),
             key=_ready_start,
         )
@@ -525,6 +568,7 @@ def v2_ready_custody(
     rows = {cast(str, row[0]): row for row in v2_replay_proof_rows(state_db)}
     if set(rows) != active_ids:
         raise ReadyDurabilityFatalError("active v2 replay proofs do not match the ledger")
+    _require_no_salvage_proof_pages(state_db, {key: entries[key] for key in active_ids})
     try:
         proofs = {
             bundle_id: v2_active_proof(rows[bundle_id], bundle_id, entries[bundle_id]) for bundle_id in active_ids
@@ -534,3 +578,13 @@ def v2_ready_custody(
     if revision != source_revision(ready_root):
         raise ReadyBundleError("v2 ready custody changed during authentication")
     return ReadyCustodyCache(revision, proof_revision, TypedReadyCustody(state_db, active, entries, proofs))
+
+
+def _require_no_salvage_proof_pages(state_db: StateDB, entries: Mapping[str, Mapping[str, object]]) -> None:
+    salvage_ids = {key for key, entry in entries.items() if entry.get("lineage_kind") == "salvage_only"}
+    if not salvage_ids:
+        return
+    with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
+        rows = sql_all(connection.execute("SELECT DISTINCT bundle_id FROM ready_replay_proof_page"))
+    if any(row[0] in salvage_ids for row in rows):
+        raise ReadyDurabilityFatalError("salvage proof has numbered pages")

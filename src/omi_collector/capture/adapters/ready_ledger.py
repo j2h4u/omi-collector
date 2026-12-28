@@ -91,6 +91,21 @@ _V2_BYTE_SPAN_FIELDS = frozenset(
         "record_count",
     }
 )
+_V2_SALVAGE_FIELDS = frozenset(
+    {
+        "format",
+        "state",
+        "order",
+        "audio_sha256",
+        "audio_bytes",
+        "manifest_sha256",
+        "manifest_bytes",
+        "packet_count",
+        "records_sha256",
+        "lineage_kind",
+        "record_count",
+    }
+)
 _PUBLICATION_DATE_FIELDS = frozenset({"formed_on_utc", "recorded_on_utc_min", "recorded_on_utc_max"})
 _LEDGER_SOURCE_FIELDS = frozenset({"start_sequence", "next_sequence", "raw_sha256"})
 _MAX_OPUS_PACKET_BYTES = 160
@@ -203,7 +218,7 @@ def entry_count(entry: object) -> int:
     """Return the record count covered by a ledger entry."""
     if not _is_dict(entry):
         raise ReadyBundleError("ready publication ledger is invalid")
-    if entry.get("lineage_kind") == "physical_byte_span":
+    if entry.get("lineage_kind") in {"physical_byte_span", "salvage_only"}:
         return _nonnegative_int(entry["record_count"])
     return (
         entry_next_sequence(entry)
@@ -352,9 +367,26 @@ def _valid_v2_ledger_entry(
 ) -> bool:
     if entry.get("lineage_kind") == "physical_byte_span":
         return _valid_v2_byte_span_entry(entry)
+    receipts = entry.get("salvage_receipts")
+    optional: set[str] = {"salvage_receipts"} if receipts is not None else set()
+    if entry.get("lineage_kind") == "salvage_only":
+        return (
+            receipts is not None
+            and _valid_salvage_receipts(receipts)
+            and set(entry) == _V2_SALVAGE_FIELDS | optional
+            and entry.get("state") in {"ready", "retired"}
+            and all(is_sha256(entry.get(name)) for name in ("records_sha256", "audio_sha256", "manifest_sha256"))
+            and type(entry.get("order")) is int
+            and 0 <= cast(int, entry["order"]) <= UINT64_MAX
+            and all(
+                type(entry.get(name)) is int and cast(int, entry[name]) > 0
+                for name in ("record_count", "packet_count", "audio_bytes", "manifest_bytes")
+            )
+        )
     valid = all(
         (
-            set(entry) == _V2_LEDGER_FIELDS | ({"gaps"} if "gaps" in entry else set()),
+            receipts is None or _valid_salvage_receipts(receipts),
+            set(entry) == _V2_LEDGER_FIELDS | ({"gaps"} if "gaps" in entry else set()) | optional,
             entry.get("state") in {"ready", "retired"},
             _valid_range(start, end),
             type(entry.get("order")) is int,
@@ -385,6 +417,45 @@ def _valid_v2_ledger_entry(
         start_seq, end_seq, end_seq - start_seq - sum(right - left for left, right in gaps), digest, gaps
     )
     return _parse_sources(entry.get("sources"), facts) is not None
+
+
+def _valid_salvage_receipts(value: object) -> bool:
+    if not _is_dict(value) or set(value) != {"version", "descriptor_sha256", "receipts"}:
+        return False
+    receipts = value["receipts"]
+    if type(value["version"]) is not int or value["version"] != 1 or not is_sha256(value["descriptor_sha256"]):
+        return False
+    if not _is_dict(receipts) or not receipts:
+        return False
+    return all(_valid_salvage_receipt_entry(key, digest) for key, digest in receipts.items())
+
+
+def _valid_salvage_receipt_entry(key: object, digest: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    source, separator, generation = key.partition(":")
+    return (
+        is_sha256(digest)
+        and len(source) == _SHA256_HEX_LENGTH // 2
+        and all(char in "0123456789abcdef" for char in source)
+        and bool(separator)
+        and generation.isascii()
+        and generation.isdecimal()
+        and str(int(generation)) == generation
+    )
+
+
+def salvage_receipt_bound(entry: dict[str, object], key: str, receipt: dict[str, object]) -> bool:
+    """Verify a publication receipt remains bound to its immutable READY ledger."""
+    binding = entry.get("salvage_receipts")
+    if not _valid_salvage_receipts(binding):
+        return False
+    document = cast(dict[str, object], binding)
+    receipts = cast(dict[str, object], document["receipts"])
+    return (
+        document["descriptor_sha256"] == receipt.get("descriptor_sha256")
+        and receipts.get(key) == sha256(canonical_json(receipt)).hexdigest()
+    )
 
 
 def _valid_v2_byte_span_entry(entry: Mapping[str, object] | Mapping[object, object]) -> bool:

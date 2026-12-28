@@ -148,6 +148,8 @@ class SessionLifecycleCallbacks:
     observe_public_battery: Callable[[int, str], object] | None = None
     observe_storage_unavailable: Callable[[str], object] | None = None
     close_verified_drain: Callable[[RingInfo, str], Awaitable[None]] | None = None
+    refresh_verified_drain: bool = True
+    record_salvage_drain: Callable[[RingInfo], Awaitable[None]] | None = None
 
     def __post_init__(self) -> None:
         if (self.enter_capture_priority is None) != (self.exit_capture_priority is None):
@@ -266,6 +268,9 @@ class SessionLifecycle:
                 await callback(self._verified_drain_info, self._verified_drain_observed_at)
             else:
                 await self._close_visit(command.reason, command.drain_cursor)
+            if command.reason == "drained" and self.run.callbacks.record_salvage_drain is not None:
+                assert self._verified_drain_info is not None
+                await self.run.callbacks.record_salvage_drain(self._verified_drain_info)
             invalidate = self.run.callbacks.invalidate_recovery
             if command.reason == "restart_interrupted" and invalidate is not None:
                 invalidate()
@@ -584,15 +589,15 @@ class SessionLifecycle:
             if outcome == "drained":
                 if current is None or current.read_sequence != current.write_sequence:
                     raise RuntimeError("drained session lacks a fresh empty-ring cursor")
-                if self.run.callbacks.close_verified_drain is not None:
+                if self.run.callbacks.close_verified_drain is not None and self.run.callbacks.refresh_verified_drain:
                     final_info = await self._info(session)
                     if final_info.read_sequence != final_info.write_sequence:
                         current = final_info
                         continue
                     current = final_info
                 self._pending_drain_cursor = current.read_sequence
+                self._verified_drain_info = current
                 if self.run.callbacks.close_verified_drain is not None:
-                    self._verified_drain_info = current
                     self._verified_drain_observed_at = self._last_info_observed_at
             if current is not None:
                 await self._refresh_battery(session, current, phase)

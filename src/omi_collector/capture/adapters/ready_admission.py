@@ -841,7 +841,7 @@ def _typed_reject_partial_retired_overlap(admission: TypedAdmission, custody: Ty
     if _typed_retired_full_proof(admission, custody) is not None:
         return
     for entry in custody.entries.values():
-        if entry["state"] != "retired" or entry.get("lineage_kind") == "physical_byte_span":
+        if entry["state"] != "retired" or entry.get("lineage_kind") in {"physical_byte_span", "salvage_only"}:
             continue
         if any(start < run_end and run_start < end for run_start, run_end in physical_runs(entry_facts(entry))):
             raise TypedCustodyConflictError("typed source overlaps retired custody without exact full-source lineage")
@@ -1290,7 +1290,7 @@ def disjoint_packet_summary(
     ready_runs = tuple(
         run
         for entry in custody.entries.values()
-        if entry.get("lineage_kind") != "physical_byte_span"
+        if entry.get("lineage_kind") not in {"physical_byte_span", "salvage_only"}
         for run in physical_runs(entry_facts(entry))
     )
     if any(

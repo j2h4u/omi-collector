@@ -180,7 +180,7 @@ def test_blocked_numbered_frontier_releases_next_sealed_in_physical_order(
         second = publish_next_ordered_physical(store, root)
         assert first not in (None, True) and second not in (None, True)
         assert ready_bundles.historical_admission_frontier(db, 116, frozenset({sealed.source_id})) == 103
-        concurrent = _source(store, "e" * 32, 115, (_record(8),))
+        concurrent = _source(store, "9" * 32, 115, (_record(8),))
         assert publish_next_ordered_physical(store, root) is None
         with db.typed_write_transaction() as connection:
             connection.execute("DELETE FROM capture_source WHERE source_id=?", (concurrent.source_id,))

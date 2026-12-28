@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import cast
 
@@ -17,6 +17,7 @@ from ..domain.internal_audio_machine import (
 )
 from .collector_state_db import StateDB, StateDBError, StateKind, StateTransaction, raise_if_sqlite_storage_fault
 from .internal_audio_store import DEFAULT_CHUNK_LIMIT, MAX_CHUNK_LIMIT
+from .salvage_retention import authorize_salvage_retention, expire_salvage_payload
 from .sqlite_compaction import mark_retirement_compaction_pending
 from .staging_contract import StagingError
 from .staging_filesystem import never_defer
@@ -111,6 +112,7 @@ def _sweep_terminal_transaction(
             _classify_standalone_typed_evidence(connection, now_ns, retention_seconds)
             _classify_one_typed_opaque(connection, now_ns, retention_seconds)
             _classify_settled_framing_quarantine(connection, now_ns, retention_seconds)
+            _authorize_published_salvage(connection, now_ns, retention_seconds)
             classification_changed = connection.total_changes != changes_before
             expiry_changes_before = connection.total_changes
             removed.extend(_expire_due_quarantine(connection, now_ns, chunk_limit, should_defer))
@@ -143,9 +145,11 @@ def _expire_due_quarantine(
             if source_removed:
                 removed.append(source)
     if remaining and not should_defer():
-        _sweep_one_expired_standalone(connection, now_ns, remaining)
+        remaining -= _sweep_one_expired_standalone(connection, now_ns, remaining)
     if remaining and not should_defer():
-        _expire_settled_framing_quarantine(connection, now_ns, remaining, removed)
+        remaining -= _expire_settled_framing_quarantine(connection, now_ns, remaining, removed)
+    if remaining and not should_defer():
+        _expire_published_salvage(connection, now_ns, remaining)
     return tuple(removed)
 
 
@@ -532,6 +536,10 @@ def _delete_expired_typed_source(
     removed = deleted.rowcount == 1
     if removed:
         connection.execute(
+            "DELETE FROM state WHERE kind=? AND id LIKE ?",
+            (StateKind.CAPTURE_READ_ORDER.value, f"{source_id}:%"),
+        )
+        connection.execute(
             "DELETE FROM state WHERE kind=? AND id=?",
             (StateKind.PACKET_SUMMARY.value, source_id),
         )
@@ -544,6 +552,10 @@ _CLASSIFY_SETTLED_FRAMING_SQL = (
     "retention_deadline = ?, certified_prefix_count = NULL, coverage_digest = NULL "
     "WHERE source_type = 'quarantine' AND lifecycle = 'blocked' AND block_reason = 'framing_unresolved' "
     "AND quarantine_disposition = 'unclassified' AND retention_deadline IS NULL "
+    "AND NOT EXISTS (SELECT 1 FROM capture_record r WHERE r.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_tail t WHERE t.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_observation o WHERE o.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_conflict c WHERE c.source_id = capture_source.source_id) "
     "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
     "WHERE h.source_id = capture_source.source_id AND (h.disposition = 'pending' OR h.prior_lifecycle = 'blocked')) "
     "AND ("
@@ -565,6 +577,10 @@ _NEXT_EXPIRED_SETTLED_FRAMING_SQL = (
     "SELECT source_id FROM capture_source "
     "WHERE source_type = 'quarantine' AND lifecycle = 'blocked' AND block_reason = 'framing_unresolved' "
     "AND quarantine_disposition = 'unprocessable' AND terminal_reason = 'settled framing quarantine' "
+    "AND NOT EXISTS (SELECT 1 FROM capture_record r WHERE r.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_tail t WHERE t.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_observation o WHERE o.source_id = capture_source.source_id) "
+    "AND NOT EXISTS (SELECT 1 FROM capture_conflict c WHERE c.source_id = capture_source.source_id) "
     "AND retention_deadline != '' AND retention_deadline NOT GLOB '*[^0-9]*' "
     "AND CAST(retention_deadline AS INTEGER) <= ? "
     "AND NOT EXISTS (SELECT 1 FROM capture_historical_custody h "
@@ -678,11 +694,11 @@ def _expire_settled_framing_quarantine(
     now_ns: int,
     chunk_limit: int,
     removed: list[str],
-) -> None:
+) -> int:
     source_id = _next_expired_settled_framing_source(connection, now_ns)
     if source_id is None:
-        return
-    _delete_settled_framing_payloads(connection, source_id, chunk_limit)
+        return 0
+    spent = _delete_settled_framing_payloads(connection, source_id, chunk_limit)
     has_payload = _db_one(
         connection.execute(
             "SELECT 1 WHERE EXISTS (SELECT 1 FROM capture_record WHERE source_id = ?) OR "
@@ -701,4 +717,35 @@ def _expire_settled_framing_quarantine(
         connection.execute("DELETE FROM capture_read_leg WHERE source_id = ?", (source_id,))
         deleted = connection.execute("DELETE FROM capture_source WHERE source_id = ?", (source_id,))
         if deleted.rowcount > 0:
+            connection.execute(
+                "DELETE FROM state WHERE kind=? AND id LIKE ?",
+                (StateKind.CAPTURE_READ_ORDER.value, f"{source_id}:%"),
+            )
             removed.append(source_id)
+    return spent
+
+
+def _authorize_published_salvage(connection: sqlite3.Connection, now_ns: int, retention_seconds: float) -> None:
+    rows = connection.execute(
+        "SELECT s.source_id FROM capture_source s WHERE s.source_type='quarantine' AND s.lifecycle='blocked' "
+        "AND s.block_reason='framing_unresolved' "
+        "AND NOT EXISTS (SELECT 1 FROM state t WHERE t.kind=? AND t.id=s.source_id) "
+        "AND EXISTS (SELECT 1 FROM state r WHERE r.kind=? AND r.id LIKE s.source_id || ':%') "
+        "ORDER BY s.source_id",
+        (StateKind.SALVAGE_SOURCE_TERMINAL.value, StateKind.SALVAGE_PUBLICATION_RECEIPT.value),
+    )
+    for (source_id,) in cast(Iterable[tuple[str]], rows):
+        if authorize_salvage_retention(connection, source_id, now_ns, _seconds_to_nanoseconds(retention_seconds)):
+            break
+
+
+def _expire_published_salvage(connection: sqlite3.Connection, now_ns: int, limit: int) -> None:
+    rows = connection.execute(
+        "SELECT s.source_id FROM capture_source s JOIN state t ON t.kind=? AND t.id=s.source_id "
+        "WHERE s.retention_deadline != '' AND s.retention_deadline NOT GLOB '*[^0-9]*' "
+        "AND CAST(s.retention_deadline AS INTEGER) <= ? ORDER BY s.source_id",
+        (StateKind.SALVAGE_SOURCE_TERMINAL.value, now_ns),
+    )
+    for (source_id,) in cast(Iterable[tuple[str]], rows):
+        if expire_salvage_payload(connection, source_id, now_ns, limit):
+            break

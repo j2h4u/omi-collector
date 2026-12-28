@@ -1,20 +1,21 @@
-# Local candidate workflow
+# Merge, release, and device follow-up
 
-Use targeted tests and linters during short development iterations. The full
-local contract is `just gate-full`: static checks, the complete pytest suite with
-the CRAP threshold, the locked dependency audit, and the Docker runtime smoke
-(which includes the image build). Do not rerun the standalone unit or Docker
-build recipes as part of that full gate. Before installing a candidate on the
-host, `just gate-full` must pass; prior results may be reused only for byte-identical
-relevant inputs, with targeted checks for any isolated later change.
+Use targeted tests and linters during short development iterations. Before a
+post-merge installation, the relevant `just gate-full` checks must pass. Reuse
+prior results only for byte-identical relevant inputs, with targeted checks for
+any isolated later change. Do not rerun the standalone unit or Docker build
+recipes when `gate-crap` and `gate-runtime-smoke` already covered them.
 
-Install an exact committed branch candidate through a reviewed transactional
-entry point that retains the service-stop, migration, rollback, and storage
-integrity checks. Verify the live service and pendant behavior, then use that
-feedback to accept or revise the change. The installed candidate is not a
-GitHub release or tag.
+Push the change and open a PR. Merge to protected main once all required
+automated gates pass. Release from the merged code through the existing
+release process.
 
-Remote CI, PR, security review, merge, and release are outside the local
-installation hot path. Push the accepted change after live feedback, complete
-the existing remote gates before protected-main merge, and let the GitHub
-release follow in the background.
+After merge, pin a release containing the merged changes when available.
+Otherwise pin the exact merged commit. Verify it with the relevant
+`just gate-full` checks before installation. Install it through a reviewed
+transactional entry point that retains service-stop, migration, rollback, and
+storage-integrity checks. Record installation and service verification
+separately from CI results and pendant acceptance.
+
+Track pendant acceptance at the next offload. Keep it pending and follow up
+outside the PR, merge, and release path if the offload has not happened.

@@ -81,7 +81,9 @@ def retire_acknowledged_public_audio_v2(
             ReadyBundleResult(
                 artifact_id,
                 path,
-                None if entry.get("lineage_kind") == "physical_byte_span" else entry_next_sequence(entry),
+                None
+                if entry.get("lineage_kind") in {"physical_byte_span", "salvage_only"}
+                else entry_next_sequence(entry),
                 entry_count(entry),
                 cast(str, entry["records_sha256"]),
             )

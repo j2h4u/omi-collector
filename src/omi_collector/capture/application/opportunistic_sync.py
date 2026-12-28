@@ -478,7 +478,9 @@ def _make_session_lifecycle(run: _Run, reconciler: BatchReconciler) -> SessionLi
         observe_storage_unavailable=(
             run.public_drain.observe_storage_unavailable if run.public_drain is not None else None
         ),
-        close_verified_drain=partial(_close_verified_drain, run, reconciler) if run.public_drain is not None else None,
+        close_verified_drain=partial(_close_verified_drain, run, reconciler),
+        refresh_verified_drain=run.public_drain is not None,
+        record_salvage_drain=partial(_record_salvage_drain, run),
         close_visit=visit.close_visit,
         load_recovery=load_recovery,
         invalidate_recovery=invalidate_recovery,
@@ -494,11 +496,18 @@ async def _close_verified_drain(
     info: RingInfo,
     observed_at: str,
 ) -> None:
-    assert run.public_drain is not None
-    await run.public_drain.before_closure()
-    await reconciler.close_visit("drained", info.read_sequence, verified_drain=(info, observed_at))
+    if run.public_drain is not None:
+        await run.public_drain.before_closure()
+    await reconciler.close_visit(
+        "drained", info.read_sequence, verified_drain=(info, observed_at), notify_drain=run.public_drain is not None
+    )
     run.maintenance.schedule_publication_retry()
-    await run.public_drain.publish_after_closure()
+    if run.public_drain is not None:
+        await run.public_drain.publish_after_closure()
+
+
+async def _record_salvage_drain(run: _Run, info: RingInfo) -> None:
+    await joined_to_thread(run.staging.record_salvage_drain, info, info.read_sequence)
 
 
 def _bind_startup_state(reconciler: BatchReconciler, state: PendingStartupState) -> None:

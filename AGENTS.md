@@ -51,17 +51,19 @@ make a change pass.
   `gate-runtime-smoke` (Dockerfile and Compose validation, image build, and runtime
   checks). Do not rerun `check-unit` or `docker-build` separately as part of full
   verification; use them for focused checks.
-- Iterate with targeted local checks. Before a local candidate install, all
-  applicable local tests and linters must pass through `just gate-full`.
-  Reuse prior results only for byte-identical relevant inputs with targeted
-  checks covering any isolated change. A frozen, committed branch candidate
-  may be installed for live feedback through a reviewed transactional entry
-  point preserving stop, migration, rollback, and storage-integrity checks.
-  Remote CI, PR, security, merge, and release gates do not block this local
-  candidate install; the candidate is not a release tag.
-- After live feedback, push the accepted change and pass the existing remote
-  gates before protected-main merge. The GitHub release follows in the
-  background. See [edge.md](edge.md) for the workflow sequence.
+- Iterate with targeted local checks. Push the change and open a PR. Merge to
+  protected main once all required automated gates pass. After merge, pin a
+  release containing the merged changes when available. Otherwise pin the
+  exact merged commit. Verify it with the
+  relevant `just gate-full` checks before installation. Reuse prior results
+  only for byte-identical relevant inputs, with targeted checks covering any
+  isolated later change.
+  Install it through a reviewed transactional entry point that preserves
+  service stop, migration, rollback, and storage-integrity checks. Record
+  installation and service verification separately from CI results and pendant
+  acceptance. Track pendant acceptance at the next offload. If it has not
+  happened, keep it pending and follow up outside the PR, merge, and release
+  path. See [edge.md](edge.md) for the workflow sequence.
 - Use `uv` only. Keep `uv.lock` current and use hardlink mode outside Docker.
 - Bound direct `uv run pytest` commands with `timeout --signal=TERM --kill-after=5s 600s`. The
   complete suite runs through the Justfile recipes with `full_suite_timeout` (1800 s): at idle

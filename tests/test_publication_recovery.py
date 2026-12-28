@@ -192,7 +192,7 @@ def _adapter_case(
     time = FrozenPublicTime("unknown", 100, None, "test", False)
     frontier = ready_ledger.V2Frontier(20, time, None)
     initial_frontier = ready_ledger.V2Frontier(19, time, None, "physical-marker")
-    group = SimpleNamespace(final_frontier=frontier, initial_frontier=initial_frontier)
+    group = SimpleNamespace(final_frontier=frontier, initial_frontier=initial_frontier, salvage=())
     stage = SimpleNamespace(
         artifact_id="artifact",
         stage_id="stage",

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from contextlib import closing
+from json import loads
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -15,6 +17,7 @@ from omi_collector.capture.adapters.ready_bundles import (
 )
 from omi_collector.capture.adapters.ready_closures import load as load_closures
 from omi_collector.capture.domain.clock_state import ClockState
+from test_ogg_opus import _packets
 from test_public_audio_v2_integration import _options, _ready_root, _record, _source
 from test_publication_fsm import _store
 
@@ -63,8 +66,8 @@ def test_pending_history_keeps_drain_permit_for_later_publication(tmp_path: Path
     database = staging.state_db
     with InternalAudioStore(database) as store:
         _source(store, "a" * 32, 10, (_record(10),))
-        historical = _source(store, "b" * 32, 20, (_record(20),))
-        _source(store, "c" * 32, 30, (_record(30),))
+        historical = _source(store, "b" * 32, 20, (_record(20, 2),))
+        _source(store, "c" * 32, 30, (_record(30, 3),))
         _hold_historical_source(database, historical.source_id)
     closure = staging.append_ready_closure(31, "drained")
 
@@ -79,7 +82,13 @@ def test_pending_history_keeps_drain_permit_for_later_publication(tmp_path: Path
         connection.commit()
     restarted.publication_input_changed()
     resumed = restarted.recover_and_publish()
-    assert [item.next_sequence for item in resumed.published] == [21, 31]
+    assert [item.next_sequence for item in resumed.published] == [31]
+    assert load_closures(database) == ()
+    artifact = resumed.published[0]
+    assert _packets((artifact.path / "audio.ogg").read_bytes())[2:] == (bytes((8, 2)), bytes((8, 3)))
+    manifest = cast(dict[str, object], loads((artifact.path / "manifest.json").read_bytes()))
+    boundaries = cast(list[dict[str, object]], manifest["boundaries"])
+    assert any(item["at_packet"] == 1 and "source_loss" in cast(list[str], item["facts"]) for item in boundaries)
 
 
 def test_previously_accepted_cohort_can_resume_before_pending_history(

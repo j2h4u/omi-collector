@@ -181,6 +181,7 @@ class BatchReconciler:
         drain_cursor: int | None = None,
         *,
         verified_drain: tuple[RingInfo, str] | None = None,
+        notify_drain: bool = True,
     ) -> None:
         """Close the physical visit and enqueue its durable publication frontier."""
         if reason == "drained":
@@ -201,7 +202,7 @@ class BatchReconciler:
                 drain_cursor=drain_cursor,
                 verified_drain=verified_drain,
                 completed_at=utc_timestamp(await joined_to_thread(self._run.options.host_time))
-                if verified_drain is not None
+                if verified_drain is not None and notify_drain
                 else None,
             )
             await joined_to_thread(
@@ -210,7 +211,7 @@ class BatchReconciler:
                 drain_cursor=drain_cursor,
                 verified_drain=verified_drain,
                 completed_at=utc_timestamp(await joined_to_thread(self._run.options.host_time))
-                if verified_drain is not None
+                if verified_drain is not None and notify_drain
                 else None,
             )
             self._state.pending_descriptor = None
@@ -236,7 +237,7 @@ class BatchReconciler:
             reason,
             verified_drain=verified_drain,
             completed_at=utc_timestamp(await joined_to_thread(self._run.options.host_time))
-            if verified_drain is not None
+            if verified_drain is not None and notify_drain
             else None,
         )
         self._state.visit_frontier = None

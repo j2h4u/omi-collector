@@ -68,9 +68,15 @@ Collector MUST preserve validated packet bytes and source order. It validates th
 and the next contiguous record carries the complete packet. When the sentinel size matches that packet, Collector
 discards the tail and emits the complete packet with the next record's timestamp label. At a cohort cut, the expected
 size remains on the existing private SQLite publication frontier until checked against the first packet of the next
-contiguous cohort. A mismatch splits publications at a conservative `time_incomparable` boundary; it does not prove
-missing source coverage or block valid audio. A finally closed unmatched tail is ignored without inventing a boundary;
-a separately confirmed source gap causes `source_loss`. A malformed complete packet still blocks the relevant source.
+contiguous cohort. A mismatch marks a conservative `time_incomparable` boundary without splitting a cohort; it does not
+prove missing source coverage or a duration of loss or silence, or block valid audio. A finally closed unmatched tail is
+ignored without inventing a boundary; a separately confirmed source gap causes `source_loss`. Valid audio on both sides
+of an unrecoverable transport gap within one accepted cohort stays in one ordinary `omi-audio-v2` bundle. A malformed
+complete packet still blocks the relevant source.
+
+Complete valid Opus packets recovered from an interrupted read or truncated record can reach READY without claiming
+unproven exact ring positions or issuing ADVANCE for them. Remaining evidence is retained until a proven outcome;
+after publication covers all retained source data and custody clears, diagnostic data expires after 72 hours by default, even if its bytes later change. Publication proof and receipts are preserved.
 
 ### Identity and order
 

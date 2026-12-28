@@ -256,20 +256,38 @@ docker-up:
 
 # CI-safe runtime smoke: build, start, wait for health, exercise the installed CLI, and clean up.
 [group("Gates")]
-gate-runtime-smoke: docker-build
+gate-runtime-smoke: gate-docker-config
     #!/usr/bin/env bash
     set -euo pipefail
     export OMI_COLLECTOR_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')"
     project="omi-collector-qa-$$-$RANDOM"
+    export OMI_COLLECTOR_IMAGE="omi-collector:$project"
+    override=''
     cleanup() {
         status="$1"
         trap - EXIT INT TERM
-        if [ "$status" -ne 0 ]; then
-            timeout --signal=TERM --kill-after=5s 30s docker compose -p "$project" ps || true
-            timeout --signal=TERM --kill-after=5s 30s docker compose -p "$project" logs --no-color --timestamps --tail=200 || true
+        if [ -z "$override" ]; then
+            exit "$status"
         fi
-        if ! timeout --signal=TERM --kill-after=5s 120s docker compose -p "$project" down -v --remove-orphans; then
+        if [ "$status" -ne 0 ]; then
+            timeout --signal=TERM --kill-after=5s 30s docker compose -f docker-compose.yml -f "$override" -p "$project" ps || true
+            timeout --signal=TERM --kill-after=5s 30s docker compose -f docker-compose.yml -f "$override" -p "$project" logs --no-color --timestamps --tail=200 || true
+        fi
+        if ! timeout --signal=TERM --kill-after=5s 120s docker compose -f docker-compose.yml -f "$override" -p "$project" down -v --remove-orphans; then
             printf 'Failed to clean up Docker project %s.\n' "$project" >&2
+            if [ "$status" -eq 0 ]; then
+                status=1
+            fi
+        fi
+        if ! image_id="$(timeout --signal=TERM --kill-after=5s 30s docker image ls --quiet --filter "reference=$OMI_COLLECTOR_IMAGE")" || \
+            { [ -n "$image_id" ] && ! timeout --signal=TERM --kill-after=5s 120s docker image rm "$OMI_COLLECTOR_IMAGE"; }; then
+            printf 'Failed to clean up Docker image %s.\n' "$OMI_COLLECTOR_IMAGE" >&2
+            if [ "$status" -eq 0 ]; then
+                status=1
+            fi
+        fi
+        if ! rm -f "$override"; then
+            printf 'Failed to clean up Compose override %s.\n' "$override" >&2
             if [ "$status" -eq 0 ]; then
                 status=1
             fi
@@ -279,12 +297,15 @@ gate-runtime-smoke: docker-build
     trap 'cleanup "$?"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    timeout --signal=TERM --kill-after=5s 600s docker compose -p "$project" up -d --no-build --force-recreate --remove-orphans --wait --wait-timeout 90
-    timeout --signal=TERM --kill-after=5s 30s docker compose -p "$project" exec -T --user 1000:1000 omi-collector-qa omi-collector health
-    timeout --signal=TERM --kill-after=5s 30s docker compose -p "$project" exec -T --user 1000:1000 \
+    override="$(mktemp)"
+    printf 'services:\n  omi-collector-qa:\n    image: %s\n' "$OMI_COLLECTOR_IMAGE" > "$override"
+    timeout --signal=TERM --kill-after=5s 600s docker build --build-arg "SOURCE_REVISION=$OMI_COLLECTOR_SOURCE_REVISION" -t "$OMI_COLLECTOR_IMAGE" .
+    timeout --signal=TERM --kill-after=5s 600s docker compose -f docker-compose.yml -f "$override" -p "$project" up -d --no-build --force-recreate --remove-orphans --wait --wait-timeout 90
+    timeout --signal=TERM --kill-after=5s 30s docker compose -f docker-compose.yml -f "$override" -p "$project" exec -T --user 1000:1000 omi-collector-qa omi-collector health
+    timeout --signal=TERM --kill-after=5s 30s docker compose -f docker-compose.yml -f "$override" -p "$project" exec -T --user 1000:1000 \
         -e "OMI_COLLECTOR_SOURCE_REVISION=$OMI_COLLECTOR_SOURCE_REVISION" \
         omi-collector-qa python - < scripts/check_docker_qa_state.py
-    container_id="$(timeout --signal=TERM --kill-after=5s 30s docker compose -p "$project" ps --quiet omi-collector-qa)"
+    container_id="$(timeout --signal=TERM --kill-after=5s 30s docker compose -f docker-compose.yml -f "$override" -p "$project" ps --quiet omi-collector-qa)"
     state="$(timeout --signal=TERM --kill-after=5s 30s docker inspect --format='{{"{{.State.Running}} {{.State.Health.Status}}"}}' "$container_id")"
     if [[ "$state" != 'true healthy' ]]; then
         printf 'Docker project %s is not running and healthy: %s\n' "$project" "$state" >&2

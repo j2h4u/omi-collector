@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/j2h4u/omi-collector/compare/v1.3.4...v1.3.5) (2026-12-28)
+
+
+### CI
+
+* align collector QA tooling with the service template ([#445](https://github.com/j2h4u/omi-collector/issues/445)) ([d36da79](https://github.com/j2h4u/omi-collector/commit/d36da79841a0f5d3535b352fe5041aaf4e73c96f))
+
 ## [1.3.4](https://github.com/j2h4u/omi-collector/compare/v1.3.3...v1.3.4) (2026-12-28)
 
 

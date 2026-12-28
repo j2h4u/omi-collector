@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.3](https://github.com/j2h4u/omi-collector/compare/v1.3.2...v1.3.3) (2026-12-28)
+
+
+### Maintenance
+
+* **deps:** bump python from 3.14-slim to 3.15-slim in the docker-images group ([#440](https://github.com/j2h4u/omi-collector/issues/440)) ([f9f797f](https://github.com/j2h4u/omi-collector/commit/f9f797f0e2b76ec362254ff65bc29006e33e2a00))
+* **deps:** bump the github-actions group with 2 updates ([#441](https://github.com/j2h4u/omi-collector/issues/441)) ([9627b10](https://github.com/j2h4u/omi-collector/commit/9627b10c79c752e5aa30162d802336662b92b6c7))
+
 ## [1.3.2](https://github.com/j2h4u/omi-collector/compare/v1.3.1...v1.3.2) (2026-12-26)
 
 

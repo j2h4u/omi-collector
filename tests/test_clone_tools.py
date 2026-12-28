@@ -41,7 +41,7 @@ def jscpd_report() -> dict[str, object]:
 def pyscn_report() -> dict[str, object]:
     return {
         "schema_version": 2,
-        "version": "1.33.4",
+        "version": "1.34.0",
         "clone": {
             "success": True,
             "clones": [],
@@ -112,7 +112,7 @@ def test_missing_native_arrays_and_counts_fail(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "field,value", [("schema_version", 1), ("version", "1.32.4"), ("diagnostics", ["parse failed"])]
+    "field,value", [("schema_version", 1), ("version", "1.33.4"), ("diagnostics", ["parse failed"])]
 )
 def test_pyscn_schema_and_diagnostics_fail(tmp_path: Path, field: str, value: object) -> None:
     with pytest.raises(ValueError):

@@ -31,7 +31,8 @@ from omi_collector.capture.domain.clock_state import ClockState
 from omi_collector.capture.domain.ring_protocol import RECORD_SIZE, ReadBeginNotification, RingInfo
 from omi_collector.config import ReadyConfig
 from staging_test_factory import StagingStore
-from test_recording_gap_recovery import _complete, _packet, _record
+from test_ogg_opus import _packets
+from test_recording_gap_recovery import _complete, _interrupted_tail, _packet, _record
 
 
 def test_proof_requires_matching_ready_receipt_for_all_bytes(tmp_path: Path) -> None:
@@ -203,7 +204,7 @@ def _check_proof_and_partial_expiry(store: StagingStore, source_id: str) -> None
         connection.rollback()
 
 
-def test_sweep_keeps_changed_future_page_after_restart(tmp_path: Path) -> None:
+def test_sweep_expires_changed_future_page_after_restart(tmp_path: Path) -> None:
     from omi_collector.capture.adapters.internal_audio_store import DrainCheckpoint, InternalAudioStoreError
 
     store = StagingStore(tmp_path / "spool", tmp_path / "captures")
@@ -247,24 +248,74 @@ def test_sweep_keeps_changed_future_page_after_restart(tmp_path: Path) -> None:
             == 129
         )
         connection.execute(
-            "UPDATE capture_record SET payload=? WHERE source_id=? AND ordinal=128", (bytes(440), source_id)
+            "UPDATE capture_record SET payload=?,device_timestamp=0 WHERE source_id=? AND ordinal IN (0,128)",
+            (bytes(440), source_id),
         )
         connection.commit()
     deadline = t0 + int(retention * 1_000_000_000)
-    assert sweep_terminal_quarantine(
-        store.state_db, now_ns=deadline, retention_seconds=retention, chunk_limit=128
-    ).progressed
+    restarted = StagingStore(tmp_path / "spool", tmp_path / "captures")
     assert not sweep_terminal_quarantine(
-        store.state_db, now_ns=deadline + 1, retention_seconds=retention, chunk_limit=128
+        restarted.state_db, now_ns=deadline - 1, retention_seconds=retention, chunk_limit=128
     ).progressed
+    _assert_later_publication(restarted, source_id, ready, result.published[0].path)
+    assert sweep_terminal_quarantine(
+        restarted.state_db, now_ns=deadline, retention_seconds=retention, chunk_limit=128
+    ).progressed
+    _assert_record_count(restarted, source_id, 1)
+    _assert_new_locator_is_preserved(restarted, source_id, deadline)
+    assert sweep_terminal_quarantine(
+        restarted.state_db, now_ns=deadline + 1, retention_seconds=retention, chunk_limit=128
+    ).progressed
+    _assert_record_count(restarted, source_id, 0)
+    _finish_cleanup(restarted, source_id, deadline)
+    _assert_cleanup_is_idempotent(restarted, source_id, deadline)
+
+
+def _assert_record_count(store: StagingStore, source_id: str, count: int) -> None:
     with closing(store.state_db.open_connection(read_only=True)) as connection:
         assert (
-            connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id=?", (source_id,)).fetchone()[0] == 1
+            connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id=?", (source_id,)).fetchone()[0]
+            == count
         )
-        assert (
-            connection.execute("SELECT ordinal FROM capture_record WHERE source_id=?", (source_id,)).fetchone()[0]
-            == 128
+
+
+def _assert_later_publication(store: StagingStore, source_id: str, ready: Path, original: Path) -> None:
+    original_audio = sha256((original / "audio.ogg").read_bytes()).digest()
+    receipt = store.state_db.get(StateKind.SALVAGE_PUBLICATION_RECEIPT, f"{source_id}:1")
+    later_source = _interrupted_tail(store, 234, 200)
+    with closing(store.state_db.open_connection(read_only=True)) as connection:
+        connection.execute("BEGIN")
+        assert [leg.head.source_id for leg in pending_salvage_legs(connection, None)] == [later_source]
+    options = PublicAudioV2Options(ReadyConfig(target_audio_seconds=0.02), ClockState(), None, False, 128)
+    with InternalAudioStore(store.state_db) as audio:
+        later = finalize_public_audio_v2(audio, (), ready, options)
+    assert len(later.published) == 1
+    assert _packets((later.published[0].path / "audio.ogg").read_bytes())[2:] == (_packet(200),)
+    assert sha256((original / "audio.ogg").read_bytes()).digest() == original_audio
+    assert store.state_db.get(StateKind.SALVAGE_PUBLICATION_RECEIPT, f"{source_id}:1") == receipt
+
+
+def _assert_cleanup_is_idempotent(restarted: StagingStore, source_id: str, deadline: int) -> None:
+    with closing(restarted.state_db.open_connection()) as connection:
+        connection.execute("BEGIN")
+        assert expire_salvage_payload(connection, source_id, deadline + 100, 128) == 0
+        with pytest.raises(ValueError, match="positive"):
+            expire_salvage_payload(connection, source_id, deadline + 100, 0)
+        state = StateTransaction(connection)
+        state.put(StateKind.SALVAGE_SOURCE_TERMINAL, source_id, {"invalid": True})
+        assert pending_salvage_legs(connection, None) == ()
+        connection.rollback()
+
+
+def _assert_new_locator_is_preserved(restarted: StagingStore, source_id: str, deadline: int) -> None:
+    with closing(restarted.state_db.open_connection()) as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            "INSERT INTO capture_record(source_id,ordinal,device_timestamp,payload) VALUES (?,127,0,?)",
+            (source_id, bytes(440)),
         )
+        assert expire_salvage_payload(connection, source_id, deadline + 1, 128) == 0
+        connection.rollback()
 
 
 def test_numbered_exact_replay_retains_proof_after_ack(tmp_path: Path) -> None:

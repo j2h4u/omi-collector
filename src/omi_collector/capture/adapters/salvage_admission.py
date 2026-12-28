@@ -19,7 +19,6 @@ from .salvage_projection import (
     proven_observed_replay,
     salvage_leg_from_payload,
 )
-from .salvage_retention import terminal_authorization_valid
 
 
 def pending_salvage_legs(
@@ -130,8 +129,6 @@ def _pending_head(
     marker = state.get(StateKind.SALVAGE_SOURCE_TERMINAL, source_id)
     progress = state.get(StateKind.SALVAGE_SOURCE_TERMINAL, f"progress:{source_id}")
     if marker is not None or progress is not None:
-        if not terminal_authorization_valid(connection, source_id):
-            raise StateDBError("salvage terminal authorization is invalid")
         return None
     if state.get(StateKind.CAPTURE_PHYSICAL_RECEIPT, f"head:{source_id}:{generation}") is None:
         return None

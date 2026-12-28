@@ -437,28 +437,17 @@ def _identity_hash(connection: sqlite3.Connection, source_id: str) -> str:
     return _row_hash(rows)
 
 
-def _parts_hash(connection: sqlite3.Connection, source_id: str) -> str:
-    rows = cast(
-        list[tuple[object, ...]],
-        connection.execute(
-            "SELECT * FROM state WHERE kind=? AND id LIKE ? ORDER BY id",
-            (StateKind.CAPTURE_PHYSICAL_RECEIPT.value, f"part:{source_id}:%"),
-        ).fetchall(),
-    )
-    return _row_hash(rows)
-
-
 _PAGE_QUERIES = {
-    "capture_record": "SELECT * FROM capture_record WHERE source_id=? AND ordinal<=? ORDER BY ordinal LIMIT 129",
-    "capture_tail": "SELECT * FROM capture_tail WHERE source_id=? LIMIT 129",
-    "capture_observation_chunk": "SELECT * FROM capture_observation_chunk WHERE source_id=? AND (leg_generation,byte_offset)<=(?,?) ORDER BY leg_generation,byte_offset LIMIT 129",
-    "capture_observation": "SELECT * FROM capture_observation WHERE source_id=? AND leg_generation<=? ORDER BY leg_generation LIMIT 129",
+    "capture_record": "SELECT ordinal FROM capture_record WHERE source_id=? AND ordinal<=? ORDER BY ordinal LIMIT 129",
+    "capture_tail": "SELECT source_id,leg_generation,complete_high_water,received_high_water,byte_offset FROM capture_tail WHERE source_id=? LIMIT 129",
+    "capture_observation_chunk": "SELECT leg_generation,byte_offset FROM capture_observation_chunk WHERE source_id=? AND (leg_generation,byte_offset)<=(?,?) ORDER BY leg_generation,byte_offset LIMIT 129",
+    "capture_observation": "SELECT leg_generation,incident_id,read_start,read_count,fault_offset,conflict_frontier,prefix_record_count,received_bytes,done FROM capture_observation WHERE source_id=? AND leg_generation<=? ORDER BY leg_generation LIMIT 129",
 }
 _SCAN_QUERIES = {
-    "capture_record": "SELECT * FROM capture_record WHERE source_id=? ORDER BY ordinal",
-    "capture_tail": "SELECT * FROM capture_tail WHERE source_id=?",
-    "capture_observation_chunk": "SELECT * FROM capture_observation_chunk WHERE source_id=? ORDER BY leg_generation,byte_offset",
-    "capture_observation": "SELECT * FROM capture_observation WHERE source_id=? ORDER BY leg_generation",
+    "capture_record": "SELECT ordinal FROM capture_record WHERE source_id=? ORDER BY ordinal",
+    "capture_tail": "SELECT source_id,leg_generation,complete_high_water,received_high_water,byte_offset FROM capture_tail WHERE source_id=?",
+    "capture_observation_chunk": "SELECT leg_generation,byte_offset FROM capture_observation_chunk WHERE source_id=? ORDER BY leg_generation,byte_offset",
+    "capture_observation": "SELECT leg_generation,incident_id,read_start,read_count,fault_offset,conflict_frontier,prefix_record_count,received_bytes,done FROM capture_observation WHERE source_id=? ORDER BY leg_generation",
 }
 _DELETE_QUERIES = {
     "capture_record": "DELETE FROM capture_record WHERE source_id=? AND ordinal IN (SELECT ordinal FROM capture_record WHERE source_id=? ORDER BY ordinal LIMIT ?)",
@@ -560,7 +549,6 @@ def authorize_salvage_retention(connection: sqlite3.Connection, source_id: str, 
         "deadline": deadline,
         "retention_ns": retention_ns,
         "identity_sha256": _identity_hash(connection, source_id),
-        "parts_sha256": _parts_hash(connection, source_id),
         "plan_sha256": hashlib.sha256(canonical_json({"version": 1, "pages": pages})).hexdigest(),
     }
     state.put(StateKind.SALVAGE_SOURCE_TERMINAL, source_id, marker)
@@ -580,7 +568,6 @@ def _marker_valid(marker: dict[str, object]) -> bool:
         "deadline",
         "retention_ns",
         "identity_sha256",
-        "parts_sha256",
         "plan_sha256",
     }:
         return False
@@ -590,9 +577,7 @@ def _marker_valid(marker: dict[str, object]) -> bool:
     terminal, deadline = cast(str, terminal), cast(str, deadline)
     if type(duration) is not int or duration <= 0 or int(terminal) + duration != int(deadline):
         return False
-    return marker["version"] == 1 and all(
-        is_sha256(marker[key]) for key in ("identity_sha256", "parts_sha256", "plan_sha256")
-    )
+    return marker["version"] == 1 and all(is_sha256(marker[key]) for key in ("identity_sha256", "plan_sha256"))
 
 
 def _plan_valid(marker: dict[str, object], plan: dict[str, object], progress: dict[str, object]) -> bool:
@@ -697,7 +682,9 @@ def terminal_authorization_valid(connection: sqlite3.Connection, source_id: str)
 
 
 def expire_salvage_payload(connection: sqlite3.Connection, source_id: str, now_ns: int, limit: int) -> int:
-    """Delete one authenticated page fragment and persist its remaining digest atomically."""
+    """Delete one authorized page fragment and persist its remaining keys atomically."""
+    if limit <= 0:
+        raise ValueError("salvage retention limit must be positive")
     if not terminal_authorization_valid(connection, source_id):
         return 0
     state = StateTransaction(connection)

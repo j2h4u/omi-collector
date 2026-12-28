@@ -76,7 +76,7 @@ complete packet still blocks the relevant source.
 
 Complete valid Opus packets recovered from an interrupted read or truncated record can reach READY without claiming
 unproven exact ring positions or issuing ADVANCE for them. Remaining evidence is retained until a proven outcome;
-terminal retention is 72 hours by default.
+after publication covers all retained source data and custody clears, diagnostic data expires after 72 hours by default, even if its bytes later change. Publication proof and receipts are preserved.
 
 ### Identity and order
 

@@ -388,7 +388,7 @@ The collector treats missing audio as worse than duplicate audio:
 - Complete valid Opus packets recovered from an interrupted read or truncated
   record can reach READY without claiming unproven ring positions or issuing
   ADVANCE for them. Remaining evidence is retained until a proven outcome;
-  terminal retention is 72 hours by default.
+  after publication covers all retained source data and custody clears, diagnostic data expires after 72 hours by default, even if its bytes later change. Publication proof and receipts are preserved.
 - Malformed or ambiguous evidence is quarantined instead of being silently
   accepted or discarded.
 - Publication uses an atomic rename, so downstream consumers see either a

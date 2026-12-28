@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.4](https://github.com/j2h4u/omi-collector/compare/v1.3.3...v1.3.4) (2026-12-28)
+
+
+### Fixes
+
+* validate clone reports from PySCN 1.34.0 ([d3800f6](https://github.com/j2h4u/omi-collector/commit/d3800f6a36f192b6d98de77caacb789b2748e96b))
+
+
+### Maintenance
+
+* **deps:** update six Python development dependencies ([d3800f6](https://github.com/j2h4u/omi-collector/commit/d3800f6a36f192b6d98de77caacb789b2748e96b))
+
 ## [1.3.3](https://github.com/j2h4u/omi-collector/compare/v1.3.2...v1.3.3) (2026-12-28)
 
 

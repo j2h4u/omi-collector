@@ -57,10 +57,11 @@ a suppression to make a gate pass; justify the specific exception in review.
 
 CI classifies docs-only changes explicitly and keeps the `ci` aggregate present
 as the required merge signal. It skips expensive code and runtime jobs only for
-documentation changes; scheduled and manual runs still exercise the full
-workflow. Keep workflow, lockfile, and runtime configuration changes in the
-code path rather than using workflow-level `paths-ignore`. Checkouts that do
-not need authenticated Git operations disable persisted credentials.
+documentation changes. Manual CI runs exercise the full workflow. CI has no
+scheduled run. CodeQL runs monthly. Keep workflow, lockfile, and runtime
+configuration changes in the code path and avoid workflow-level `paths-ignore`.
+Checkouts that do not need authenticated Git operations disable persisted
+credentials.
 
 Use [Code Clone Review](CODE_CLONES.md) for the collector-owned clone scope,
 tool settings, and semantic/API review. `just gate-static` runs clone detection as a
@@ -80,7 +81,7 @@ worker cap. Keep the tests and assertions intact.
 Run `just gate-deps-vuln` locally and in CI before claiming dependency readiness.
 It exports the locked dependency groups to a temporary requirements file and
 runs strict `pip-audit`; the temporary file is removed on exit. The recipe
-depends on `supply-chain-pins`, which restricts the one reviewed VCS dependency
+depends on `gate-supply-chain-pins`, which restricts the one reviewed VCS dependency
 to its exact repository, version, and commit. The audit covers the registry
 packages in the lock. The pinned `pytest-gremlins` fork is checked by its
 source-provenance guard; PyPI advisories do not establish that fork's source

@@ -527,6 +527,7 @@ def _publish_immediately_after_closure(
     return outcomes[0]
 
 
+@pytest.mark.slow
 def test_closure_and_salvage_permit_commit_together_across_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

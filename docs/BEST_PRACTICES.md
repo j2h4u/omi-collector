@@ -70,10 +70,11 @@ review.
 
 Unit, coverage, and CRAP pytest commands yield to foreground work with the
 Linux idle CPU scheduler, nice 19, and idle I/O priority. Coverage and CRAP
-recipes use pytest-xdist with automatic workers; their count can be limited
-with `PYTEST_XDIST_AUTO_NUM_WORKERS`. The canonical `just check-unit` command is
-bounded to 600 seconds and runs without slow tests, with the same optional
-worker cap. Keep the tests and assertions intact.
+recipes use pytest-xdist with automatic workers; `PYTEST_XDIST_AUTO_NUM_WORKERS`
+sets a local worker limit for `-n auto`. The canonical `just check-unit` command
+is bounded to 600 seconds, excludes slow tests, and still selects a broad set of
+tests. For small changes, start with specific pytest node IDs sequentially using
+`-n 0`. Keep the tests and assertions intact.
 
 ## Dependency Auditing
 

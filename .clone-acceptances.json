@@ -1716,12 +1716,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "085dc69c9123dbb4b720df53fdfa63e0144beea16b8c5929462be95920a0afa9",
-      "count": 1,
-      "reason": "Numbered and mixed salvage projections use distinct digest domains and serialized fields; the mixed path also hashes emitted packets and permits no numbered frontier. These are distinct persisted stage proofs. Reviewed pair: src/omi_collector/capture/adapters/ready_v2_stage.py:355-378 ~ src/omi_collector/capture/adapters/ready_v2_stage.py:517-539."
-    },
-    {
-      "detector": "pyscn",
       "identity": "09271d39add224737496892a5d8ecaf265dc40a54f07ffa4db76ebc7974b38c5",
       "count": 1,
       "reason": "INFO observation records a drain-relevant timestamp and passes RingInfo; unavailable-storage observation passes only its timestamp to a different callback. Keep the distinct event semantics and optional callback signatures. Reviewed pair: src/omi_collector/capture/application/session_lifecycle.py:784-793 ~ src/omi_collector/capture/application/session_lifecycle.py:795-802."

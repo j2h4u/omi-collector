@@ -33,18 +33,21 @@ Keep Tach's pytest plugin disabled: architecture checks run explicitly and must
 not change test selection. Use plain `tach check`; Tach 0.35.3 skips its unused
 dependency check with JSON output. These module checks do not establish semantic
 layers within functions or the correctness of transactions and cancellation.
-Before a local candidate install, `just gate-full` must pass. Do not rerun `check-unit`
-or `docker-build` as separate gates after `gate-crap` and `gate-runtime-smoke` have
-already covered them. Reuse retained results only when their relevant inputs
-are byte-identical and targeted checks cover an isolated later change. Freeze
-and commit the exact candidate. A reviewed transactional entry
-point may install it for live feedback while preserving production stop,
-migration, rollback, and storage-integrity safeguards. Record it as a host
-candidate, not a released version. Remote CI, PR, security, merge, and release
-are not prerequisites for this local installation. After live feedback, push
-the accepted change and pass the existing remote gates before protected-main
-merge; the GitHub release can follow in the background. See [edge.md](../edge.md)
-for the short workflow sequence.
+Push the change and open a PR. Merge to protected main once all required
+automated gates pass. Release from the merged code through the existing
+release process. After merge, pin a release
+containing the merged changes when available. Otherwise pin the exact merged
+commit. Verify it with the relevant `just gate-full` checks before installation.
+Install it through a reviewed transactional entry point that preserves
+service-stop, migration, rollback, and storage-integrity safeguards. Do not
+rerun `check-unit` or `docker-build` as separate gates after `gate-crap` and
+`gate-runtime-smoke` have already covered them. Reuse prior results only when
+their relevant inputs are byte-identical and targeted checks cover an isolated
+later change. Record installation and service verification separately from CI
+results and pendant acceptance. Track pendant acceptance at the next offload.
+Keep it pending and follow up outside the PR, merge, and release path if the
+offload has not happened. See
+[edge.md](../edge.md) for the workflow sequence.
 
 The suppression budget caps inline `noqa` and `type: ignore` counts at their
 initial historical ceilings (114 and 190); the other tracked categories start

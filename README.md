@@ -514,8 +514,8 @@ Published changes are summarized in the [changelog](CHANGELOG.md).
   guidance.
 - [Code clone review](docs/CODE_CLONES.md) — production scan scope and the
   reviewed exception process.
-- [Local candidate workflow](edge.md) — local checks, host feedback, and
-  subsequent GitHub delivery.
+- [Merge, release, and device follow-up](edge.md) — automated gates, merged
+  deployment, and pendant acceptance.
 - [Transfer-quality evidence](docs/QUALITY_METRICS.md) — the durable metric
   journal and how operators interpret its records.
 - [Acceptance specification (Gherkin)](features/opportunistic_collection.feature)

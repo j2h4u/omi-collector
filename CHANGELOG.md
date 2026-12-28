@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.6](https://github.com/j2h4u/omi-collector/compare/v1.3.5...v1.3.6) (2026-12-28)
+
+
+### Fixes
+
+* expire verified diagnostic copies after 72 hours ([f02fe26](https://github.com/j2h4u/omi-collector/commit/f02fe261f3e416cc501ea13697119e2c91a68e37))
+* recover audio across interrupted pendant transfers ([f02fe26](https://github.com/j2h4u/omi-collector/commit/f02fe261f3e416cc501ea13697119e2c91a68e37))
+
+
+### Documentation
+
+* separate device validation from the merge workflow ([f02fe26](https://github.com/j2h4u/omi-collector/commit/f02fe261f3e416cc501ea13697119e2c91a68e37))
+
+
+### Tests
+
+* keep expensive audio and packaging checks in the full suite ([f02fe26](https://github.com/j2h4u/omi-collector/commit/f02fe261f3e416cc501ea13697119e2c91a68e37))
+
 ## [1.3.5](https://github.com/j2h4u/omi-collector/compare/v1.3.4...v1.3.5) (2026-12-28)
 
 

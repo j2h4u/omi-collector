@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+from dataclasses import replace
 from math import ceil
 from pathlib import Path
 
@@ -101,6 +103,8 @@ from .ready_storage import (
     ReadySpaceError as ReadySpaceError,
 )
 from .ready_v2_stage import TypedCohort, V2ResumeContext
+from .salvage_admission import admissions_before_salvage_permit, pending_salvage_legs, resolve_numbered_replays
+from .salvage_projection import FrozenSalvageLeg
 
 
 def finalize_public_audio_v2(
@@ -172,13 +176,22 @@ def _admit_new_cohort(
     )
     custody_cache = ready_custody.v2_ready_custody(ready_root, audio_store.state_db, options.custody_cache)
     admissions = typed_source_admissions(audio_store, sources, admission_frontier)
+    previous = v2_frontier(audio_store.state_db)
+    with (
+        closing(audio_store.state_db.open_connection(read_only=True)) as connection,
+        audio_store.state_db.access(connection),
+    ):
+        connection.execute("BEGIN")
+        salvage = pending_salvage_legs(connection, None if previous is None else previous.sequence)
+        if salvage and not options.drained:
+            admissions = admissions_before_salvage_permit(connection, admissions, salvage)
     if permit is not None:
         admissions = tuple(item for item in admissions if item.snapshot.source_id == permit.repeat_id)
         threshold = 1
     elif options.drained:
         admissions, threshold = ordered_flush_admissions(audio_store.state_db, admissions, threshold)
     require_typed_admissions_current(audio_store, admissions)
-    if not options.drained and permit is None:
+    if not options.drained and permit is None and not salvage:
         return ReadyOutcome(
             ReadyOutcomeState.WAITING,
             reason="waiting_for_drain",
@@ -190,6 +203,7 @@ def _admit_new_cohort(
         admissions,
         custody_cache,
         (admission_frontier, options.page_limit, threshold),
+        salvage,
     )
 
 
@@ -198,18 +212,20 @@ def _prepare_cohort_admission(
     admissions: tuple[TypedAdmission, ...],
     custody_cache: ReadyCustodyCache,
     target: tuple[int | None, int, int],
+    salvage: tuple[FrozenSalvageLeg, ...] = (),
 ) -> tuple[TypedCohort, tuple[TypedSlice, ...], ReadyPublicationStats, ReadyCustodyCache] | ReadyOutcome:
     admission_frontier, page_limit, threshold = target
     frontier = v2_frontier(audio_store.state_db)
     cache_key = normalized_wait_key(admissions, custody_cache.custody, threshold, frontier)
-    cached = cached_normalized_wait(audio_store, admissions, cache_key, threshold, custody_cache)
+    cached = None if salvage else cached_normalized_wait(audio_store, admissions, cache_key, threshold, custody_cache)
     if cached is not None:
         return cached
     admissions = cover_typed_full_replays(audio_store, admissions, custody_cache.custody, page_limit)
     require_typed_admissions_current(audio_store, admissions)
     summary = (
         disjoint_packet_summary(audio_store, admissions, custody_cache.custody, page_limit, threshold)
-        if frontier is None or all(item.snapshot.sequence_start > frontier.sequence for item in admissions)
+        if not salvage
+        and (frontier is None or all(item.snapshot.sequence_start > frontier.sequence for item in admissions))
         else None
     )
     if summary is not None and summary[0] < threshold:
@@ -233,16 +249,28 @@ def _prepare_cohort_admission(
         raise
     require_typed_admissions_current(audio_store, admissions)
     require_slices_after_v2_frontier(slices, frontier)
+    if salvage:
+        with (
+            closing(audio_store.state_db.open_connection(read_only=True)) as connection,
+            audio_store.state_db.access(connection),
+        ):
+            connection.execute("BEGIN")
+            salvage = resolve_numbered_replays(connection, salvage, slices)
     stats = typed_stats(admissions, slices, threshold)
-    if not slices or stats.audio_packets < threshold:
+    if salvage:
+        stats = replace(
+            stats,
+            audio_packets=stats.audio_packets + sum(item.packet_count for item in salvage if item.replay_of is None),
+        )
+    if (not slices and not salvage) or stats.audio_packets < threshold:
         require_typed_summary_certification_current(audio_store, admissions)
-        persist_normalized_wait(audio_store, cache_key, bool(admissions), stats)
+        persist_normalized_wait(audio_store, cache_key, bool(admissions) or bool(salvage), stats)
         return ReadyOutcome(
             ReadyOutcomeState.WAITING,
             reason="waiting_for_threshold",
-            remaining_at_frontier=bool(admissions),
+            remaining_at_frontier=bool(admissions) or bool(salvage),
             stats=stats,
             custody_cache=custody_cache,
         )
-    cohort = create_typed_cohort(audio_store, admissions, threshold, admission_frontier, v2_config_sha256())
+    cohort = create_typed_cohort(audio_store, admissions, threshold, admission_frontier, (v2_config_sha256(), salvage))
     return cohort, rebind_typed_slices(slices, cohort.admissions), stats, custody_cache

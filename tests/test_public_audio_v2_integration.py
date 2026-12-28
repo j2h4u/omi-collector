@@ -237,6 +237,11 @@ def test_v2_activation_publish_and_ack_gc_are_bound_to_audio_hash(
     assert not artifact.path.exists()
     with closing(database.open_connection(read_only=True)) as connection:
         assert ready_storage.sql_one(connection.execute("SELECT count(*) FROM ready_replay_proof")) == (0,)
+    for _ in range(4):
+        if not ready_cohort.retire_one_covered_typed_source(store, 128):
+            break
+    assert store.get_source(source.source_id) is None
+    assert database.get(StateKind.CAPTURE_READ_ORDER, f"{source.source_id}:1") is None
 
 
 def test_v2_stage_reservation_restarts_with_same_nonce_order_and_id(
@@ -568,7 +573,7 @@ def test_v2_cross_cohort_sentinel_match_then_mismatch_freezes_boundary_at_zero(
     assert mismatch_manifest["boundaries"] == [{"at_packet": 0, "facts": ["time_incomparable"]}]
 
 
-def test_v2_same_cohort_sequence_gap_splits_artifacts_and_marks_second_boundary(
+def test_v2_same_cohort_sequence_gap_stays_in_artifact_and_marks_boundary(
     tmp_path: Path, audio_store: tuple[StateDB, InternalAudioStore]
 ) -> None:
     _database, store = audio_store
@@ -583,9 +588,33 @@ def test_v2_same_cohort_sequence_gap_splits_artifacts_and_marks_second_boundary(
         _options(ClockState((ClockRange(10, 13, 0.0, 0.0, "confirmed", "test"),)), 13),
     )
 
-    assert len(outcome.published) == 2
-    second_manifest = cast(dict[str, object], json.loads((outcome.published[1].path / "manifest.json").read_bytes()))
-    assert second_manifest["boundaries"] == [{"at_packet": 0, "facts": ["source_loss", "time_incomparable"]}]
+    assert len(outcome.published) == 1
+    manifest = cast(dict[str, object], json.loads((outcome.published[0].path / "manifest.json").read_bytes()))
+    assert manifest["boundaries"] == [
+        {"at_packet": 0, "facts": ["time_incomparable"]},
+        {"at_packet": 1, "facts": ["source_loss", "time_incomparable"]},
+    ]
+
+
+def test_v2_gap_bundle_suppresses_verified_replays_and_accepts_following_audio(
+    tmp_path: Path, audio_store: tuple[StateDB, InternalAudioStore]
+) -> None:
+    _database, store = audio_store
+    ready = _ready_root(tmp_path)
+    first = _source(store, "a" * 32, 10, (_record(100),))
+    second = _source(store, "b" * 32, 12, (_record(102, 2),))
+    published = finalize_public_audio_v2(store, (first, second), ready, _options(ClockState(), 13))
+    assert len(published.published) == 1
+
+    repeat_first = _source(store, "c" * 32, 10, (_record(100),))
+    repeat_second = _source(store, "d" * 32, 12, (_record(102, 2),))
+    following = _source(store, "e" * 32, 13, (_record(103, 3),))
+    result = finalize_public_audio_v2(
+        store, (repeat_first, repeat_second, following), ready, _options(ClockState(), 14)
+    )
+    assert len(result.published) == 1
+    manifest = cast(dict[str, object], json.loads((result.published[0].path / "manifest.json").read_bytes()))
+    assert manifest["packet_count"] == 1
 
 
 def test_v2_publisher_compiles_clock_once_per_projection_pass(
@@ -634,7 +663,7 @@ def test_v2_publisher_plans_physical_groups_once(
         _source(store, character * 32, start, (_record(start),))
         for character, start in (("a", 10), ("b", 12), ("c", 14))
     )
-    original = ready_v2_stage.v2_physical_groups
+    original = ready_cohort.accepted_typed_slices
     original_digest = ready_storage.digest
     original_commit = ready_v2_stage.commit_v2_stage
     original_read = InternalAudioStore.read_record_page
@@ -644,11 +673,15 @@ def test_v2_publisher_plans_physical_groups_once(
     authenticated_bytes: dict[str, int] = {}
 
     def count_groups(
-        slices: tuple[ready_admission.TypedSlice, ...], page_limit: int
-    ) -> tuple[tuple[ready_admission.TypedSlice, ...], ...]:
+        audio: InternalAudioStore,
+        cohort: ready_v2_stage.TypedCohort,
+        page_limit: int,
+        custody: ready_custody.TypedReadyCustody,
+        prepared: tuple[ready_admission.TypedSlice, ...] | None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
         nonlocal calls
         calls += 1
-        return original(slices, page_limit)
+        return original(audio, cohort, page_limit, custody, prepared)
 
     def count_digest(path: Path, should_defer: Callable[[], bool] | None = None) -> str:
         if path.name == "audio.ogg" and path.parent.name in committed:
@@ -672,13 +705,13 @@ def test_v2_publisher_plans_physical_groups_once(
         page_reads += 1
         return original_read(audio_store, source_id, after_ordinal, limit)
 
-    monkeypatch.setattr(ready_v2_stage, "v2_physical_groups", count_groups)
+    monkeypatch.setattr(ready_cohort, "accepted_typed_slices", count_groups)
     monkeypatch.setattr(ready_storage, "digest", count_digest)
     monkeypatch.setattr(ready_v2_stage, "commit_v2_stage", count_commit)
     monkeypatch.setattr(InternalAudioStore, "read_record_page", count_read)
     outcome = finalize_public_audio_v2(store, sources, ready, _options(ClockState(), 15))
 
-    assert len(outcome.published) == 3
+    assert len(outcome.published) == 1
     assert calls == 1
     assert page_reads <= 60
     assert authenticated_bytes == {
@@ -686,37 +719,38 @@ def test_v2_publisher_plans_physical_groups_once(
     }
 
 
-def test_v2_rejects_changed_future_slice_before_its_stage(
+def test_v2_rejects_changed_slice_before_its_stage(
     tmp_path: Path, audio_store: tuple[StateDB, InternalAudioStore], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database, store = audio_store
     ready = _ready_root(tmp_path)
     first = _source(store, "a" * 32, 10, (_record(100),))
     second = _source(store, "b" * 32, 12, (_record(102),))
-    original_commit = ready_v2_stage.commit_v2_stage
+    original_groups = ready_cohort.accepted_typed_slices
 
-    def commit_then_mutate(
-        audio_store: InternalAudioStore,
+    def mutate_after_plan(
+        audio: InternalAudioStore,
         cohort: ready_v2_stage.TypedCohort,
-        stage: ready_v2_stage.V2Stage,
-        result: ready_v2_stage.ReadyBundleResult,
         page_limit: int,
-    ) -> None:
-        original_commit(audio_store, cohort, stage, result, page_limit)
+        custody: ready_custody.TypedReadyCustody,
+        prepared: tuple[ready_admission.TypedSlice, ...] | None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
+        groups = original_groups(audio, cohort, page_limit, custody, prepared)
         with closing(database.open_connection()) as connection:
             connection.execute(
                 "UPDATE capture_record SET payload=? WHERE source_id=? AND ordinal=0",
                 (_record(102, 9)[4:], "b" * 32),
             )
             connection.commit()
+        return groups
 
-    monkeypatch.setattr(ready_v2_stage, "commit_v2_stage", commit_then_mutate)
+    monkeypatch.setattr(ready_cohort, "accepted_typed_slices", mutate_after_plan)
     with pytest.raises(ReadyBundleError, match="source slice changed"):
         finalize_public_audio_v2(store, (first, second), ready, _options(ClockState(), 13))
 
     with closing(database.open_connection(read_only=True)) as connection:
         assert connection.execute("SELECT count(*) FROM ready_v2_output_stage").fetchone()[0] == 0
-        assert connection.execute("SELECT count(*) FROM ready_replay_proof WHERE lifecycle='active'").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM ready_replay_proof WHERE lifecycle='active'").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize(
@@ -740,12 +774,16 @@ def test_v2_rechecks_complete_proof_after_planning(
     first = _source(store, "a" * 32, 10, (_record(100),))
     finalize_public_audio_v2(store, (first,), ready, _options(ClockState(), 11))
     second = _source(store, "b" * 32, 11, (_record(101),))
-    original = ready_v2_stage.v2_physical_groups
+    original = ready_cohort.accepted_typed_slices
 
     def tamper_after_plan(
-        slices: tuple[ready_admission.TypedSlice, ...], page_limit: int
-    ) -> tuple[tuple[ready_admission.TypedSlice, ...], ...]:
-        groups = original(slices, page_limit)
+        audio: InternalAudioStore,
+        cohort: ready_v2_stage.TypedCohort,
+        page_limit: int,
+        custody: ready_custody.TypedReadyCustody,
+        prepared: tuple[ready_admission.TypedSlice, ...] | None,
+    ) -> tuple[ready_admission.TypedSlice, ...]:
+        groups = original(audio, cohort, page_limit, custody, prepared)
         with closing(database.open_connection()) as connection:
             if column == "format":
                 connection.execute("PRAGMA ignore_check_constraints=ON")
@@ -753,7 +791,7 @@ def test_v2_rechecks_complete_proof_after_planning(
             connection.commit()
         return groups
 
-    monkeypatch.setattr(ready_v2_stage, "v2_physical_groups", tamper_after_plan)
+    monkeypatch.setattr(ready_cohort, "accepted_typed_slices", tamper_after_plan)
     with pytest.raises((ReadyBundleError, ready_custody.ReadyDurabilityFatalError)):
         finalize_public_audio_v2(store, (second,), ready, _options(ClockState(), 12))
 
@@ -870,7 +908,7 @@ def test_v2_zero_only_groups_join_packet_artifact_without_losing_custody(
     ]
 
 
-def test_v2_same_cohort_sentinel_mismatch_splits_artifacts_and_marks_second_boundary(
+def test_v2_same_cohort_sentinel_mismatch_stays_in_artifact_and_marks_boundary(
     tmp_path: Path, audio_store: tuple[StateDB, InternalAudioStore]
 ) -> None:
     _database, store = audio_store
@@ -886,9 +924,12 @@ def test_v2_same_cohort_sentinel_mismatch_splits_artifacts_and_marks_second_boun
         _options(ClockState((ClockRange(10, 12, 0.0, 0.0, "confirmed", "test"),)), 12),
     )
 
-    assert len(outcome.published) == 2
-    second_manifest = cast(dict[str, object], json.loads((outcome.published[1].path / "manifest.json").read_bytes()))
-    assert second_manifest["boundaries"] == [{"at_packet": 0, "facts": ["time_incomparable"]}]
+    assert len(outcome.published) == 1
+    manifest = cast(dict[str, object], json.loads((outcome.published[0].path / "manifest.json").read_bytes()))
+    assert manifest["boundaries"] == [
+        {"at_packet": 0, "facts": ["time_incomparable"]},
+        {"at_packet": 1, "facts": ["time_incomparable"]},
+    ]
 
 
 def test_v2_exact_replay_of_legacy_retired_lineage_is_suppressed(

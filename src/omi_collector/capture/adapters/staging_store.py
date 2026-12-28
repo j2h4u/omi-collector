@@ -60,6 +60,7 @@ from .staging_contract import (
     AttemptStateError,
     DiskSpaceError,
     PendingAttemptError,
+    StagingError,
     validate_attempt_id,
     validate_nonnegative_int,
     validate_packet_count,
@@ -329,6 +330,38 @@ class StagingStore:
         with self.device_lock(operation="ready_visit_begin"):
             return ready_closures.begin_visit(self._state_db)
 
+    def record_salvage_drain(self, info: RingInfo, drain_cursor: int) -> None:
+        """Record the observed empty ring and the READs completed before that observation."""
+        with self.device_lock(operation="salvage_drain"), self._state_db.transaction() as state:
+            self._record_salvage_drain_in_transaction(state, info, drain_cursor)
+        self.publication_input_changed()
+
+    @staticmethod
+    def _record_salvage_drain_in_transaction(state: StateTransaction, info: RingInfo, drain_cursor: int) -> None:
+        if (
+            type(drain_cursor) is not int
+            or drain_cursor < 0
+            or info.read_sequence != drain_cursor
+            or info.write_sequence != drain_cursor
+        ):
+            raise StagingError("salvage drain requires a matching empty INFO")
+        counter = state.get(StateKind.CAPTURE_READ_ORDER, "next")
+        if counter is None:
+            return
+        watermark = counter.get("value")
+        if type(watermark) is not int or not 0 <= watermark < 2**63:
+            raise StagingError("salvage drain READ order is invalid")
+        state.put(
+            StateKind.SALVAGE_DRAIN_PERMIT,
+            "current",
+            {
+                "version": 1,
+                "observed_head": drain_cursor,
+                "read_order_limit": watermark,
+            },
+        )
+        state.mark_publication_changed()
+
     def close_orphaned_drafts(
         self,
         reason: str,
@@ -340,9 +373,7 @@ class StagingStore:
         """Create a restart closure for authenticated drafts without a pending attempt."""
         with self.device_lock(operation="close_orphaned_drafts") as lease:
             frontier = staging_inventory.cached_draft_frontier(self._state_db)
-            drain_completion = (
-                (verified_drain, completed_at) if verified_drain is not None and completed_at is not None else None
-            )
+            drain_completion = (verified_drain, completed_at) if verified_drain is not None else None
             return self._merge_recovered_closure_unlocked(lease, frontier, reason, drain_cursor, drain_completion)
 
     def close_pending_prefix(
@@ -425,7 +456,7 @@ class StagingStore:
         frontier: int | None,
         reason: str,
         drain_cursor: int | None,
-        drain_completion: tuple[tuple[RingInfo, str], str] | None,
+        drain_completion: tuple[tuple[RingInfo, str], str | None] | None,
     ) -> ready_closures.ReadyClosure | None:
         verified_drain = None if drain_completion is None else drain_completion[0]
         completed_at = None if drain_completion is None else drain_completion[1]
@@ -454,13 +485,12 @@ class StagingStore:
     ) -> ready_closures.ReadyClosure:
         self._filesystem.require_device_lock(lease)
         callback: Callable[[StateTransaction], None] | None = None
-        if reason == "drained" and verified_drain is not None and completed_at is not None:
+        if reason == "drained" and verified_drain is not None:
+            custody = self._accepted_public_custody(verified_drain, next_sequence) if completed_at is not None else None
             callback = partial(
-                self._public_drain.complete_in_transaction,
-                verified_drain=verified_drain,
-                completed_at=completed_at,
+                self._complete_drain_in_transaction,
+                completion=(verified_drain, completed_at, custody),
                 closure_frontier=next_sequence,
-                accepted_custody=self._accepted_public_custody(verified_drain, next_sequence),
             )
         closure = ready_closures.append(self._state_db, next_sequence, reason, on_commit=callback)
         self._public_drain.wake()
@@ -473,18 +503,35 @@ class StagingStore:
         verified_drain: tuple[RingInfo, str] | None,
         completed_at: str | None,
     ) -> None:
-        if closure.reason != "drained" or verified_drain is None or completed_at is None:
+        if closure.reason != "drained" or verified_drain is None:
             return
-        accepted_custody = self._accepted_public_custody(verified_drain, closure.next_sequence)
+        custody = (
+            self._accepted_public_custody(verified_drain, closure.next_sequence) if completed_at is not None else None
+        )
         with self._state_db.transaction() as transaction:
-            self._public_drain.complete_in_transaction(
-                transaction,
-                verified_drain=verified_drain,
-                completed_at=completed_at,
-                closure_frontier=closure.next_sequence,
-                accepted_custody=accepted_custody,
+            self._complete_drain_in_transaction(
+                transaction, completion=(verified_drain, completed_at, custody), closure_frontier=closure.next_sequence
             )
         self._public_drain.wake()
+
+    def _complete_drain_in_transaction(
+        self,
+        state: StateTransaction,
+        *,
+        completion: tuple[tuple[RingInfo, str], str | None, AcceptedDrainCustody | None],
+        closure_frontier: int,
+    ) -> None:
+        verified_drain, completed_at, custody = completion
+        info, _ = verified_drain
+        self._record_salvage_drain_in_transaction(state, info, info.read_sequence)
+        if completed_at is not None:
+            self._public_drain.complete_in_transaction(
+                state,
+                verified_drain=verified_drain,
+                completed_at=completed_at,
+                closure_frontier=closure_frontier,
+                accepted_custody=custody,
+            )
 
     def _accepted_public_custody(
         self,

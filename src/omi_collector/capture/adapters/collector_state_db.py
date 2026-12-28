@@ -67,6 +67,13 @@ class StateKind(StrEnum):
     ORDERED_SUCCESSOR = "ordered_successor"
     ORDERED_REPLAY_SUCCESSOR = "ordered_replay_successor"
     ORDERED_RETIREMENT = "ordered_retirement"
+    CAPTURE_READ_ORDER = "capture_read_order"
+    CAPTURE_PHYSICAL_RECEIPT = "capture_physical_receipt"
+    SALVAGE_DRAIN_PERMIT = "salvage_drain_permit"
+    SALVAGE_PUBLICATION_RECEIPT = "salvage_publication_receipt"
+    SALVAGE_COHORT = "salvage_cohort"
+    SALVAGE_SOURCE_TERMINAL = "salvage_source_terminal"
+    SALVAGE_PUBLICATION_BOUNDARY = "salvage_publication_boundary"
 
 
 class StateDBVersionError(StateDBError):

@@ -1264,6 +1264,29 @@ async def test_drained_info_reaches_observation_writer_and_writer_closes_once(
     assert close_calls == [None]
 
 
+@_async_test
+async def test_empty_info_after_interrupted_read_records_bounded_salvage_permit(tmp_path: Path) -> None:
+    staging = _staging_store(tmp_path, _capture_root(tmp_path))
+
+    def interrupted_read() -> None:
+        attempt = staging.prepare_streaming_attempt(100, 8)
+        attempt.prepare_leg(100, 8)
+        attempt.record_read_begin(ReadBeginNotification(100, 8))
+        attempt.accept_chunk(100, _records(100, 1))
+        attempt.close()
+        staging.quarantine_pending("interrupted")
+
+    await joined_to_thread(interrupted_read)
+    session = ScriptedRingSession(_status(), (WriteStep(b"\x10", (_info(104, 104),)),))
+    result = await run_opportunistic_collector(Provider([session]), staging, _options())
+
+    assert isinstance(result, NoDataResult)
+    permit = await joined_to_thread(staging.state_db.get, StateKind.SALVAGE_DRAIN_PERMIT, "current")
+    assert permit == {"version": 1, "observed_head": 104, "read_order_limit": 1}
+    assert await joined_to_thread(staging.state_db.get, StateKind.READY_CLOSURE, "current") is None
+    assert session.writes == [b"\x10"]
+
+
 @pytest.mark.parametrize("hang_battery", (False, True))
 @_async_test
 async def test_empty_batch_reconciler_keeps_info_for_final_battery_observation(
@@ -3730,9 +3753,20 @@ async def test_clock_telemetry_defers_publication_and_retry_until_after_capture_
             published.set()
         return outcome
 
-    async def close_visit(reconciler: BatchReconciler, reason: str, drain_cursor: int | None = None) -> None:
-        await original_closure(reconciler, reason, drain_cursor)
+    async def close_visit(
+        reconciler: BatchReconciler,
+        reason: str,
+        drain_cursor: int | None = None,
+        *,
+        verified_drain: tuple[RingInfo, str] | None = None,
+        notify_drain: bool = True,
+    ) -> None:
+        await original_closure(
+            reconciler, reason, drain_cursor, verified_drain=verified_drain, notify_drain=notify_drain
+        )
         assert _ready_closure_rows(store) == [{"next_sequence": 11, "reason": "drained"}]
+        permit = await joined_to_thread(store.state_db.get, StateKind.SALVAGE_DRAIN_PERMIT, "current")
+        assert permit is not None and permit["observed_head"] == 11
         events.append("closure")
 
     monkeypatch.setattr(store, "_recover_and_publish_unlocked", publish)

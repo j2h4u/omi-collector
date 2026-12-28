@@ -68,12 +68,6 @@
   "accepted": [
     {
       "detector": "jscpd",
-      "identity": "008495c70a1888696e6037c36d5e195d71836d8c2bed7893bb0bd41e88d55cc0",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "013e899e45dccaf5f79e4659eb91a1dfb4d4717b984e232cff9f1b95884a0900",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -344,6 +338,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "2985df500c588a1a6c77ed8067aa36ff2e4553b3b8f331293da5001c3fcae3e0",
+      "count": 1,
+      "reason": "Starting a replay observation inserts new evidence and physical receipts; appending checks contiguity and tail compatibility before extending existing evidence. Their transaction endings are similar but their mutations and preconditions differ. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:883-892 ~ src/omi_collector/capture/adapters/internal_audio_store.py:936-945."
+    },
+    {
+      "detector": "jscpd",
       "identity": "2a45a3f344dc8253e8f21fe8885b2c39e15d54010775f565c1294d833857d019",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
@@ -512,12 +512,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "4620e7473c19d52c05c78e623aecc5ea5dc2fb162cd3561e3dcdfcc86fdef912",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "493918efe79e9cf19a2d6ee6c3778caab9ff17ecf4548cb47b621a3945d89fbe",
       "count": 1,
       "reason": "Advertisement and transfer events have distinct schemas, timestamps and payloads."
@@ -638,12 +632,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "582c5484a81ec103d91b709c63ff9f37c479a10254393856e190d6e14223c628",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 1 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
       "identity": "58b2b8912e6c78356b01e890ab3fbbae24e6fd89a128a1b0c0aad1e0d15c3421",
       "count": 1,
       "reason": "The reported models and as_dict methods encode separate PHY outcomes, connection parameters, loss facts, lock context, quality events and status/lifetime aggregates. Explicit schema keys and units are public contracts; do not combine them because normalized field assignments look alike. Reviewed pair: src/omi_collector/capture/application/quality_metrics.py:163-171 ~ src/omi_collector/operator_status.py:82-90."
@@ -665,6 +653,12 @@
       "identity": "5b413241ba2120bd5b767e5035aed94a4b1a5d6cfa60e68524561c79d9e25e6e",
       "count": 1,
       "reason": "Writer failure, staging error and device-lock error classifiers intentionally test different exception types for different coordinator policies. They are simple port adapters, not repeated recovery logic. Reviewed pair: src/omi_collector/capture/adapters/opportunistic_runtime.py:271-280 ~ src/omi_collector/capture/adapters/opportunistic_runtime.py:274-283."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "5d1d7d9b73cba9f8cfb9ef74253eae23a291b80dfe86469288ee63c182d7c76e",
+      "count": 1,
+      "reason": "These are import lists for publication cohort dependencies and session lifecycle events. They bind different names to separate modules and contain no duplicated execution. Reviewed pair: src/omi_collector/capture/adapters/ready_cohort.py:53-74 ~ src/omi_collector/capture/application/session_lifecycle.py:97-118."
     },
     {
       "detector": "jscpd",
@@ -854,6 +848,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "82010597ea9947762ccb62eed5d2383ff2cbb089e9bec2f0ef26ba929ab27615",
+      "count": 1,
+      "reason": "Quality event schemas describe loss and clock diagnostics; the ledger field sets describe publication entries for byte spans and salvage. Their exact key sets validate unrelated persisted formats. Reviewed pair: src/omi_collector/capture/adapters/quality_metrics.py:74-100 ~ src/omi_collector/capture/adapters/ready_ledger.py:82-108."
+    },
+    {
+      "detector": "jscpd",
       "identity": "8274b6eb23dd221b64f333c29b49b6d94c28f14e2051ef7e6a809133f64997fc",
       "count": 1,
       "reason": "Read state table explicitly maps different exited events to their own decisions."
@@ -986,6 +986,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "9429e88d66c36f3f2c6cf1f3fabfdecea2984da2cecbe01c9231a61a5a35fdba",
+      "count": 1,
+      "reason": "The later StateKind members name database record categories, while QuarantineEvent members drive quarantine transitions. Neither enum can substitute for the other. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:62-79 ~ src/omi_collector/capture/domain/quarantine_machine.py:21-38."
+    },
+    {
+      "detector": "jscpd",
       "identity": "942cda3a762e41cd61f9551f2e6f85b733c6320c45244680d48167c5bf735ed4",
       "count": 1,
       "reason": "Probe reads cached status while INFO issues a bounded metadata request with stop-intent handling. Both intentionally enter the PHY guard and session; platform context-manager reuse already handles their common lifecycle. Reviewed pair: src/omi_collector/capture/cli.py:242-250 ~ src/omi_collector/capture/cli.py:252-260."
@@ -1094,6 +1100,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "a89f1bbb29426e4d9972c8ff320ed7fc6db6e9154c1c4c3ab2a68ddcb2271cdc",
+      "count": 1,
+      "reason": "StateKind names durable database record categories; QuarantineEvent names events admitted by the quarantine state machine. Their string values and dispatch responsibilities differ. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:39-54 ~ src/omi_collector/capture/domain/quarantine_machine.py:20-35."
+    },
+    {
+      "detector": "jscpd",
       "identity": "aa17beeababb516f1e4f6971d0279ee511312663e4f4f66146db0cec36d3f672",
       "count": 1,
       "reason": "CLI staging and guarded runtime operations have different lifetimes and exception sets."
@@ -1169,12 +1181,6 @@
       "identity": "b31af38303f598f83baed9d12d48b9a4703658733837af14d4823f53922faa26",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "b3dcde9d67f1c97508155f1db633a5cc1bef78ab4401a1fa2c1452b0418d7cec",
-      "count": 1,
-      "reason": "Detector matched overlapping lines of the same StateKind enumeration against itself; there are not two implementations. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:32-60 ~ src/omi_collector/capture/adapters/collector_state_db.py:33-61."
     },
     {
       "detector": "jscpd",
@@ -1256,9 +1262,21 @@
     },
     {
       "detector": "jscpd",
+      "identity": "c48ab8be871b8aa2213475aab1a8065615400bb1d3e2c2fefc3bcd58db40d010",
+      "count": 1,
+      "reason": "Legacy clock import field sets validate historical clock evidence and corrections; ledger field sets validate byte-span and salvage publication entries. Exact keys describe unrelated formats. Reviewed pair: src/omi_collector/capture/adapters/legacy_clock_import.py:23-51 ~ src/omi_collector/capture/adapters/ready_ledger.py:76-104."
+    },
+    {
+      "detector": "jscpd",
       "identity": "c58f713c064963d473912824a793f57a42a2fd5d6a9acb5a2bc30e98030399cb",
       "count": 1,
       "reason": "PHY outcome and connection parameter update serialize different nested values and external keys."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "c5a4a1514f66a1e71ff0ca23afc0e944620046b76dc6c7d93093cbeab61848de",
+      "count": 1,
+      "reason": "The detector matched overlapping argument lines within one PhysicalHead construction in _head_from_payload. There are no separate implementations. Reviewed pair: src/omi_collector/capture/adapters/salvage_projection.py:73-80 ~ src/omi_collector/capture/adapters/salvage_projection.py:74-81."
     },
     {
       "detector": "jscpd",
@@ -1307,12 +1325,6 @@
       "identity": "cb47c9cd48ff8a69ffbaf6dbd934fe75fdb307e6b30261fbde429397520ae131",
       "count": 1,
       "reason": "Physical import document lookup loops in ordered_custody.py and ordered_payloads.py filter distinct state markers. Surfaced by jscpd 5.4.4. Reviewed pair: src/omi_collector/capture/adapters/ordered_custody.py:57-61 ~ src/omi_collector/capture/adapters/ordered_payloads.py:185-189."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "cc2712e8edb88deba84a2e7992840e6acea5d07386ac057ccd3f42910b41fe75",
-      "count": 1,
-      "reason": "Prepare-leg, READ_BEGIN and interruption are distinct durable FSM mutations with different SQL predicates, state transitions and durability diagnostics. Their shared rollback/storage-fault handling already calls common helpers; do not replace them with a generic transaction effect. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:709-718 ~ src/omi_collector/capture/adapters/internal_audio_store.py:745-754."
     },
     {
       "detector": "jscpd",
@@ -1424,6 +1436,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "d8bb6c58f3591e8c1586b7f63d3634adbf40c07888a806575d10473667a502cd",
+      "count": 1,
+      "reason": "Ordered and replay boundary markers are obtained by different custody checks after the salvage marker. Early returns preserve their priority when attaching a physical marker to the frontier. Reviewed pair: src/omi_collector/capture/adapters/ready_v2_stage.py:1263-1269 ~ src/omi_collector/capture/adapters/ready_v2_stage.py:1266-1273."
+    },
+    {
+      "detector": "jscpd",
       "identity": "d9308bf30146d97b6368f98b5bf7c5a9c97471245f3b5ec77ebc53b2aaf97838",
       "count": 1,
       "reason": "The windows are export lists, logging-field allowlists, metric field schemas and status category constants. Identifier/literal normalization makes different declarative vocabularies look alike; runtime policy membership remains module-specific. Reviewed pair: src/omi_collector/capture/adapters/debug_logging.py:179-204 ~ src/omi_collector/capture/adapters/quality_metrics.py:55-80."
@@ -1433,6 +1451,12 @@
       "identity": "d9cccb0ab6d220d77eba1c8e4debbda2392f40358aee75293f23dd382e53e39a",
       "count": 1,
       "reason": "Typer command signatures, lazy imports, confirmations and guarded contexts belong to distinct init/recovery/PHY/probe/info/metrics commands with different side effects. Matching option/exception syntax is intentional command-boundary shape, not one operation. Reviewed pair: src/omi_collector/cli.py:662-667 ~ src/omi_collector/cli.py:681-686."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "da2e297c8cd07b13987afdbf947db7314125abbb66c343279903340908e5e1d9",
+      "count": 1,
+      "reason": "Journal field allowlists control logging, while the byte-span and salvage field sets validate distinct publication ledger schemas. Exact membership serves independent contracts. Reviewed pair: src/omi_collector/capture/adapters/debug_logging.py:189-218 ~ src/omi_collector/capture/adapters/ready_ledger.py:77-106."
     },
     {
       "detector": "jscpd",
@@ -1457,6 +1481,12 @@
       "identity": "dc6fe9097a551d7cac80b34412efde002a120523f2c993290e80a5619522dea1",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "dc751b87cb6290c6590218dcbe7575968d87dedd332ab6ec0356b92204e19231",
+      "count": 1,
+      "reason": "OrderedPayload reconstructs predecessor custody from an ordered replay receipt; PhysicalHead reconstructs a frozen physical READ identity with separate range and receipt validation. Consecutive casts do not imply a common payload. Reviewed pair: src/omi_collector/capture/adapters/ordered_custody.py:298-302 ~ src/omi_collector/capture/adapters/salvage_projection.py:73-77."
     },
     {
       "detector": "jscpd",
@@ -1598,6 +1628,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "f94df7a73503b1b697dd2b649c52ebc568dd0086065c4388dd6473567d3f93eb",
+      "count": 1,
+      "reason": "The detector compared overlapping lines of the same StateKind enumeration against itself. This is one declaration, not two implementations. Reviewed pair: src/omi_collector/capture/adapters/collector_state_db.py:40-75 ~ src/omi_collector/capture/adapters/collector_state_db.py:41-76."
+    },
+    {
+      "detector": "jscpd",
       "identity": "f9b6e31d7de52bfd527228a8082c78ec8e113662cbf863ad5a2b32964205df59",
       "count": 1,
       "reason": "Terminal prefix, interruption, conflict and integrity hold are separate audio domain events."
@@ -1682,9 +1718,9 @@
     },
     {
       "detector": "pyscn",
-      "identity": "08de0df36fbaa395122970b1fdacc95781c70f7aba1360b148754f36e849bfba",
+      "identity": "085dc69c9123dbb4b720df53fdfa63e0144beea16b8c5929462be95920a0afa9",
       "count": 1,
-      "reason": "READ_BEGIN binds a prepared device range and lifecycle, whereas replay-observation appends conflicting evidence for a later comparison. The durable transaction boundaries are independent. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:740-751 ~ src/omi_collector/capture/adapters/internal_audio_store.py:960-968."
+      "reason": "Numbered and mixed salvage projections use distinct digest domains and serialized fields; the mixed path also hashes emitted packets and permits no numbered frontier. These are distinct persisted stage proofs. Reviewed pair: src/omi_collector/capture/adapters/ready_v2_stage.py:355-378 ~ src/omi_collector/capture/adapters/ready_v2_stage.py:517-539."
     },
     {
       "detector": "pyscn",
@@ -1832,12 +1868,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "25f2bcca386e0c5a28628f9b4892e9e0dfe6ccef41ab1da944b04131072e234f",
-      "count": 1,
-      "reason": "Staging proof validation authenticates a frozen v2 stage/proof root; conflict-disposition snapshot authenticates source/cohort state. Shared SQL scope does not make these evidence contracts equivalent. Reviewed pair: src/omi_collector/capture/adapters/ready_bundles.py:2980-2999 ~ src/omi_collector/capture/adapters/ready_bundles.py:4345-4353."
-    },
-    {
-      "detector": "pyscn",
       "identity": "27eff9a11047b127e7d8af0af9b612b8d8b24885c7b381e7d09b70e14e912124",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
@@ -1958,6 +1988,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "530eafb3dd1d5b694a17edaa5dce68cd0c8c25ed51ae20a898441a308265f92b",
+      "count": 1,
+      "reason": "Conflict disposition reads and validates the admitted source snapshot before a custody transition; v2 staging reads replay proof metadata and pages to authenticate a publication stage. Their evidence and error contracts differ. Reviewed pair: src/omi_collector/capture/adapters/ready_cohort.py:887-895 ~ src/omi_collector/capture/adapters/ready_v2_stage.py:1156-1168."
+    },
+    {
+      "detector": "pyscn",
       "identity": "55aa666f07a8d13aa3345ac26e7755ccc94f19186e3b167d657f9ad90f8b7622",
       "count": 1,
       "reason": "Effective connection parameters and remote requested parameter ranges have different field meanings and units. Their immutable models/serializers must remain distinct HCI contracts. Reviewed pair: src/omi_collector/capture/adapters/ble_link_observability.py:186-198 ~ src/omi_collector/capture/adapters/ble_link_observability.py:202-216."
@@ -2018,12 +2054,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "610f4df85b1dcc2d36a336b46dd5c189d8c0e6be1bbb3bf7657dfae3e68f27c3",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "pyscn",
       "identity": "618940f55c437e0c216b986b82fb1d0dd6f38aeb86573c7a7b432d532aec1c43",
       "count": 1,
       "reason": "Quarantine authentication-hold reconciliation and publication conflict-disposition snapshotting protect different source custody transitions. They share only existing locked read-connection mechanics. Reviewed pair: src/omi_collector/capture/adapters/quarantine.py:467-475 ~ src/omi_collector/capture/adapters/ready_bundles.py:4345-4353."
@@ -2051,6 +2081,12 @@
       "identity": "63c7e962281269862882785b0421006bc6575bbbcbf0a5ee09dffa063d3f07ec",
       "count": 1,
       "reason": "Replacing an advertisement retains the supplied candidate/arrival timestamp; clearing arrival must remove both while retaining each phase's timer layout. Explicit state-specific constructors preserve those different transitions. Reviewed pair: src/omi_collector/capture/application/presence_machine.py:579-592 ~ src/omi_collector/capture/application/presence_machine.py:595-608."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "64dead7426d441d552e051a6d8a58a967954d314275a42ffde796527296f40c5",
+      "count": 1,
+      "reason": "Both paths calculate byte and projection digests, but freezing consumes the complete READ to return its proof while replay streams records and verifies the frozen proof on exhaustion. Preserve the streaming and verification order without buffering or rereading. Reviewed pair: src/omi_collector/capture/adapters/salvage_projection.py:162-176 ~ src/omi_collector/capture/adapters/salvage_projection.py:179-199."
     },
     {
       "detector": "pyscn",
@@ -2102,12 +2138,6 @@
     },
     {
       "detector": "pyscn",
-      "identity": "6b0254ed4baf448570d3fb9ad2862579de73c15fa7b39945898b879f6fa07052",
-      "count": 1,
-      "reason": "Leg preparation binds and records a new source range and generation, whereas replay-observation preserves conflicting incoming bytes for an existing source. The transitions and rollback contexts differ. Reviewed pair: src/omi_collector/capture/adapters/internal_audio_store.py:684-715 ~ src/omi_collector/capture/adapters/internal_audio_store.py:960-968."
-    },
-    {
-      "detector": "pyscn",
       "identity": "6b249b7fd3c62af6b986f84678bcacaf6ab3300473576026ffc66df3c3134315",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
@@ -2117,6 +2147,12 @@
       "identity": "6b3b714ee58f8c90be133bd99fdcab81313f1198c7104c8ea1424d63e83d4585",
       "count": 1,
       "reason": "PHY check and recovery expose distinct operator actions and confirmation requirements while reusing existing guarded composition. Their Typer declarations are intentional command contracts. Reviewed pair: src/omi_collector/cli.py:663-678 ~ src/omi_collector/cli.py:682-692."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "6c832ee39c4abb89f14f72fe7ea36706139bd479109522710b0ee11c76aeaa00",
+      "count": 1,
+      "reason": "ConnectEvent models a decoded Bluetooth connection event; PhysicalHead identifies durable physical READ bytes and receipts. The dataclasses carry unrelated units and lifecycle facts. Reviewed pair: src/omi_collector/capture/adapters/hci_link_protocol.py:205-214 ~ src/omi_collector/capture/adapters/physical_receipts.py:18-27."
     },
     {
       "detector": "pyscn",
@@ -2162,6 +2198,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "7c5f5480fe489fd50366d1099f405f11dc6521fd44a71083f4fe9643c04226af",
+      "count": 1,
+      "reason": "OrderedPayload binds a source and predecessor for ordered custody; PhysicalHead identifies a particular physical READ and receipt count. Their provenance and validation contracts differ. Reviewed pair: src/omi_collector/capture/adapters/ordered_custody.py:41-50 ~ src/omi_collector/capture/adapters/physical_receipts.py:18-27."
+    },
+    {
+      "detector": "pyscn",
       "identity": "7cee6c9dada985a33eda59a065fef1fa2dfe2e040b3faa19149027345e15130f",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
@@ -2198,6 +2240,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "842eeaf95d56cb1a34f40d2e83f038e3484b6f782e7bada1d3e4ad5d6a0f84d2",
+      "count": 1,
+      "reason": "FramingSourceRow projects incident and source status for the operator; PhysicalHead identifies a durable READ and its byte receipts. Similar dataclass declarations do not share a behavior or schema. Reviewed pair: src/omi_collector/capture/adapters/operator_status_queries.py:44-54 ~ src/omi_collector/capture/adapters/physical_receipts.py:18-27."
+    },
+    {
+      "detector": "pyscn",
       "identity": "857e8b4558e6ec7dec21da14f95f276719b6e3590ddd41e1896769a8438cfe3c",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
@@ -2219,12 +2267,6 @@
       "identity": "85f272fdf0a9d8c46586c5e1780356c277246307a126993f35de65e2569299f6",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
-    },
-    {
-      "detector": "pyscn",
-      "identity": "89590046e74e4c27285b91c327d772d2c2b29ce16b948971b7b0d0ad7579167e",
-      "count": 1,
-      "reason": "Reconciled existing clone pair after Wave 2 Stratified Design module extraction (OMIC-234)."
     },
     {
       "detector": "pyscn",
@@ -2462,6 +2504,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "c8739c5231c8f162446a2f879e28942655901909334db72d999437ed343763d5",
+      "count": 1,
+      "reason": "Attempt inventory reads eligible source identifiers and loads their snapshots; v2 staging reads a proof root and pages for publication authentication. Their queries, results and error contracts differ. Reviewed pair: src/omi_collector/capture/adapters/ready_v2_stage.py:1156-1168 ~ src/omi_collector/capture/adapters/staging_inventory.py:88-99."
+    },
+    {
+      "detector": "pyscn",
       "identity": "c9ce4bb29415bf5bdd47855c5a668a2d72235019757f10985ce94424422fb30b",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
@@ -2525,6 +2573,12 @@
       "identity": "dc420e8606f0950bb3176d6005ea6c8e4b9ff0fefab66636967cbe29b53479a7",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "def2a3cc1dcc558556459850f61e4d23335908a6065a015387bbb766c29ab74d",
+      "count": 1,
+      "reason": "PhysicalHead identifies one durable physical READ and its receipts; _TypedAdmissionSnapshot describes quarantine source certification and custody eligibility. Their fields and validation serve distinct contracts. Reviewed pair: src/omi_collector/capture/adapters/physical_receipts.py:18-27 ~ src/omi_collector/capture/adapters/quarantine.py:241-251."
     },
     {
       "detector": "pyscn",
@@ -2627,6 +2681,12 @@
       "identity": "f4375f4be2c987479b7bafc208acfc38ad2fec0c9d2754cf1469e20d72280582",
       "count": 1,
       "reason": "Reconciled existing clone pair after Wave 3 Stratified Design module extraction (OMIC-234)."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "fc6d7eabb97209889143f2034fd9d13cd899712dccc1dd6433d997a96cf8d9a9",
+      "count": 1,
+      "reason": "Authorization proves published salvage is eligible and assigns retention; expiry selects already authorized sources past their deadline and deletes within the remaining sweep budget. They run at different stages of the sweep transaction. Reviewed pair: src/omi_collector/capture/adapters/quarantine_expiry.py:728-739 ~ src/omi_collector/capture/adapters/quarantine_expiry.py:742-751."
     },
     {
       "detector": "pyscn",

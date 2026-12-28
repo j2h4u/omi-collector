@@ -35,12 +35,14 @@ from ..domain.quarantine_disposition import classify_conflict
 from .collector_state_db import (
     StateDB,
     StateDBError,
+    StateKind,
     StateTransaction,
     raise_if_sqlite_corrupt,
     raise_if_sqlite_storage_fault,
 )
 from .collector_state_schema import install_audio_schema
 from .damage_alerts import enroll_new_damage_incident, record_damage_outcome, record_interrupted_recovery
+from .physical_receipts import authenticate_physical_bytes, begin_physical_read, record_physical_bytes
 
 __all__ = [
     "AUDIO_PAYLOAD_SIZE",
@@ -640,8 +642,20 @@ class InternalAudioStore:
                 "UPDATE capture_source SET lifecycle=?, read_begin_start=?, read_begin_count=? WHERE source_id=?",
                 (next_phase.value, encode_uint64(start), count, source.source_id),
             )
+            state = StateTransaction(connection)
+            order = state.get(StateKind.CAPTURE_READ_ORDER, "next")
+            number = 0 if order is None else order.get("value")
+            if type(number) is not int or not 0 <= number < 2**63 - 1:
+                raise InternalAudioStoreError("capture READ order is invalid")
+            key = f"{source.source_id}:{source.current_leg_generation}"
+            if state.get(StateKind.CAPTURE_READ_ORDER, key) is not None:
+                raise InternalAudioStoreError("capture READ order already exists")
+            state.put(StateKind.CAPTURE_READ_ORDER, key, {"value": number})
+            state.put(StateKind.CAPTURE_READ_ORDER, "next", {"value": number + 1})
+            state.finish()
+            begin_physical_read(connection, source.source_id, source.current_leg_generation)
             self._commit()
-        except (sqlite3.DatabaseError, InternalAudioStoreError) as error:
+        except (sqlite3.DatabaseError, StateDBError) as error:
             self._rollback_after_error(error)
             raise_if_sqlite_storage_fault(error)
             raise InternalAudioStoreError("READ_BEGIN was not confirmed durable") from error
@@ -818,6 +832,7 @@ class InternalAudioStore:
                     malformed,
                     not malformed and expected + index < self.confirmed_count(source.source_id),
                 ),
+                records[:index],
             )
         if overlap == len(records):
             if self._replay_tail_conflicts(source, checkpoint.tail):
@@ -852,13 +867,21 @@ class InternalAudioStore:
                 return index, malformed
         return None
 
-    def _start_replay_observation(self, source: CaptureSource, expected: int, drain: _UnconfirmedDrain) -> int:
+    def _start_replay_observation(
+        self, source: CaptureSource, expected: int, drain: _UnconfirmedDrain, prefix: tuple[bytes, ...] = ()
+    ) -> int:
         """Keep divergent replay bytes without changing the original accepted rows."""
         connection = self._require_connection()
         try:
             self._start_write(connection)
             self._recheck_source(connection, source)
             self._insert_observation(connection, source, expected, drain)
+            self._record_physical(connection, source, expected - len(prefix), b"".join(prefix), ("canonical", True))
+            self._record_physical(connection, source, expected, b"".join(drain.records), ("observation", False))
+            if drain.tail is not None:
+                self._record_physical(
+                    connection, source, expected + len(drain.records), drain.tail.data, ("observation", False)
+                )
             self._commit()
         except (sqlite3.DatabaseError, InternalAudioStoreError) as error:
             self._rollback_after_error(error)
@@ -908,6 +931,9 @@ class InternalAudioStore:
                 "UPDATE capture_observation SET received_bytes=?, tail=? WHERE source_id=? AND leg_generation=?",
                 (offset + len(payload) + len(partial), partial, source.source_id, source.current_leg_generation),
             )
+            self._record_physical(connection, source, expected, payload, ("observation", False))
+            if tail is not None:
+                self._record_physical(connection, source, expected + len(records), partial, ("observation", False))
             self._commit()
         except (sqlite3.DatabaseError, InternalAudioStoreError) as error:
             self._rollback_after_error(error)
@@ -961,9 +987,7 @@ class InternalAudioStore:
         if self._replay_tail_conflicts(source, checkpoint.tail):
             return self._start_replay_observation(source, expected, _UnconfirmedDrain((), checkpoint.tail, False))
         desired = self._resolve_tail(source, previous, checkpoint.tail, ())
-        if desired == previous:
-            return source.committed_count
-        self._commit_replay_tail(source, previous, desired)
+        self._commit_replay_tail(source, previous, desired, (expected, (), checkpoint.tail))
         return source.committed_count
 
     def _append_drain(
@@ -976,6 +1000,9 @@ class InternalAudioStore:
     ) -> int:
         unconfirmed = tail.records if isinstance(tail, _UnconfirmedDrain) else ()
         tail = tail.tail if isinstance(tail, _UnconfirmedDrain) else tail
+        overlap = max(0, min(len(raw_records), source.committed_count - expected))
+        replay, raw_records = raw_records[:overlap], raw_records[overlap:]
+        expected += overlap
         new_count = expected + len(raw_records)
         if new_count > MAX_PROTOCOL_UINT32 or source.sequence_start + new_count > source.sequence_limit:
             raise InternalAudioStoreError("drain exceeds source range")
@@ -1009,6 +1036,8 @@ class InternalAudioStore:
             self._write_tail(connection, source.source_id, desired_tail, previous_tail)
             if unconfirmed:
                 self._insert_observation(connection, source, new_count, _UnconfirmedDrain(unconfirmed, tail))
+            self._record_physical_replay(connection, source, expected - overlap, replay)
+            self._record_physical_drain(connection, source, expected, (raw_records, unconfirmed, tail))
             self._commit()
             self._publish_digest(source.source_id, new_count, digest, proposed_digest)
         except InternalAudioStoreError:
@@ -1356,10 +1385,9 @@ class InternalAudioStore:
                     raise InternalAudioStoreError("drain replay checkpoint conflicts with accepted source")
             previous_tail = self._read_tail(source.source_id)
             desired_tail = self._resolve_tail(source, previous_tail, tail, ())
-            if desired_tail != previous_tail:
-                self._commit_replay_tail(source, previous_tail, desired_tail)
+            self._commit_replay_tail(source, previous_tail, desired_tail, (expected, records, tail))
             return source.committed_count
-        return self._append_drain(source, source.committed_count, suffix, expected_sha256, tail)
+        return self._append_drain(source, expected, records, expected_sha256, tail)
 
     def prefix_digest(self, source_id: str, count: int) -> str:
         """Compute the SHA-256 digest over the contiguous prefix [0, count)."""
@@ -1391,14 +1419,29 @@ class InternalAudioStore:
         return digest.hexdigest()
 
     def _commit_replay_tail(
-        self, source: CaptureSource, previous: CaptureTail | None, desired: CaptureTail | None
+        self,
+        source: CaptureSource,
+        previous: CaptureTail | None,
+        desired: CaptureTail | None,
+        checkpoint: tuple[int, tuple[bytes, ...], CaptureTail | None],
     ) -> None:
+        expected, records, tail = checkpoint
         connection = self._require_connection()
         try:
             self._start_write(connection)
             self._recheck_source(connection, source)
             self._recheck_tail(connection, source.source_id, previous)
             self._write_tail(connection, source.source_id, desired, previous)
+            self._record_physical(connection, source, expected, b"".join(records), ("canonical", True))
+            if tail is not None:
+                replay_tail = tail.complete_high_water < source.committed_count or (
+                    previous is not None
+                    and previous.byte_offset == tail.byte_offset
+                    and previous.data.startswith(tail.data)
+                )
+                self._record_physical(
+                    connection, source, expected + len(records), tail.data, ("canonical", replay_tail)
+                )
             self._commit()
         except InternalAudioStoreError:
             self._rollback()
@@ -1417,6 +1460,15 @@ class InternalAudioStore:
                 ),
                 error,
             )
+            start = (source.sequence_start + expected - source.current_leg_start) * AUDIO_RECORD_SIZE
+            payload = b"".join(records) + (tail.data if tail is not None else b"")
+            try:
+                with closing(self.state_db.open_connection(read_only=True)) as reader, self.state_db.access(reader):
+                    authenticate_physical_bytes(
+                        reader, (source.source_id, source.current_leg_generation), start, payload
+                    )
+            except StateDBError as receipt_error:
+                raise InternalAudioStoreError("physical READ commit was not confirmed") from receipt_error
 
     def _digest_state(self, source: CaptureSource) -> _HashState:
         key = (source.source_id, source.committed_count, source.committed_sha256)
@@ -1463,6 +1515,55 @@ class InternalAudioStore:
 
     def _discard_digest(self, source_id: str) -> None:
         self._digest_cache.pop(source_id, None)
+
+    def _record_physical_replay(
+        self, connection: sqlite3.Connection, source: CaptureSource, expected: int, records: tuple[bytes, ...]
+    ) -> None:
+        if not records:
+            return
+        stored = _read_record_page(connection, source.source_id, expected - 1, len(records))
+        if len(stored) != len(records) or any(
+            row.ordinal != expected + index or row.raw_bytes != raw
+            for index, (row, raw) in enumerate(zip(stored, records, strict=True))
+        ):
+            raise InternalAudioStoreError("drain replay changed during checkpoint")
+        self._record_physical(connection, source, expected, b"".join(records), ("canonical", True))
+
+    def _record_physical_drain(
+        self,
+        connection: sqlite3.Connection,
+        source: CaptureSource,
+        expected: int,
+        drain: tuple[tuple[bytes, ...], tuple[bytes, ...], CaptureTail | None],
+    ) -> None:
+        records, unconfirmed, tail = drain
+        self._record_physical(connection, source, expected, b"".join(records), ("canonical", False))
+        self._record_physical(
+            connection, source, expected + len(records), b"".join(unconfirmed), ("observation", False)
+        )
+        if tail is not None:
+            origin = "observation" if unconfirmed else "canonical"
+            self._record_physical(
+                connection, source, expected + len(records) + len(unconfirmed), tail.data, (origin, False)
+            )
+
+    def _record_physical(
+        self,
+        connection: sqlite3.Connection,
+        source: CaptureSource,
+        ordinal: int,
+        data: bytes,
+        provenance: tuple[str, bool],
+    ) -> None:
+        if not data:
+            return
+        start = (source.sequence_start + ordinal - source.current_leg_start) * AUDIO_RECORD_SIZE
+        try:
+            record_physical_bytes(
+                connection, (source.source_id, source.current_leg_generation), start, data, provenance
+            )
+        except StateDBError as error:
+            raise InternalAudioStoreError("physical READ receipt could not be recorded") from error
 
     def _recheck_source(self, connection: sqlite3.Connection, expected: CaptureSource) -> None:
         self._check_source_snapshot(connection, expected)

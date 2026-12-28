@@ -33,7 +33,7 @@ from ..domain.internal_audio_machine import (
 from ..domain.internal_audio_machine import (
     RetirementStep as RetirementStepEvent,
 )
-from . import ready_admission, ready_custody, ready_v2_stage
+from . import ready_admission, ready_custody
 from .collector_state_db import (
     StateDB,
     StateDBError,
@@ -50,6 +50,7 @@ from .internal_audio_store import (
 )
 from .ordered_boundary import ordered_source_held
 from .physical_continuation import find_physical_continuation
+from .physical_receipts import physical_read_head
 from .ready_admission import (
     ConflictingOverlapError,
     SourceCoverage,
@@ -101,6 +102,7 @@ from .ready_v2_stage import (
     require_v2_stage_frontier,
     typed_coverage_proposals,
 )
+from .salvage_projection import FrozenSalvageLeg, salvage_leg_from_payload, salvage_leg_payload
 from .sqlite_compaction import mark_retirement_compaction_pending
 
 
@@ -188,7 +190,7 @@ def resume_v2_cohort(
                 )
                 require_slices_after_v2_frontier(slices, v2_frontier(audio_store.state_db))
                 prepared_slices = None
-                groups = ready_v2_stage.v2_physical_groups(slices, context.page_limit)
+                groups = (slices,) if current.salvage or any(item.audio_packets for item in slices) else ()
                 group_iter = iter(groups)
             custody_cache = ready_custody.v2_ready_custody(context.ready_root, audio_store.state_db, custody_cache)
             try:
@@ -203,13 +205,14 @@ def resume_v2_cohort(
             if current is None:
                 break
             next_group = next(group_iter, ())
-            if not next_group:
+            if not next_group and not current.salvage:
                 typed_fail_stop(audio_store, "accepted v2 cohort has no unique source slices")
             group = prepare_v2_group(
                 _rebind_group_slices(next_group, current.admissions),
                 context.page_limit,
                 context.clock_state,
                 physical_boundary_frontier(audio_store.state_db, v2_frontier(audio_store.state_db), next_group),
+                (current.salvage, audio_store.state_db),
             )
             stage = ensure_v2_stage(audio_store, context.ready_root, current, group, context.page_limit)
         else:
@@ -270,7 +273,11 @@ def ensure_v2_stage(
 
 
 def typed_cohort_id(
-    admissions: tuple[TypedAdmission, ...], threshold: int, frontier: int | None, config_digest: str
+    admissions: tuple[TypedAdmission, ...],
+    threshold: int,
+    frontier: int | None,
+    config_digest: str,
+    salvage: tuple[FrozenSalvageLeg, ...] = (),
 ) -> str:
     """Derive deterministic SHA-256 identity for a cohort's members and contract parameters."""
     identity = ":".join(
@@ -278,7 +285,15 @@ def typed_cohort_id(
         f"{item.admitted_count}:{item.admitted_sha256}"
         for item in admissions
     )
-    return sha256(f"{threshold}:{frontier}:{config_digest}:{identity}".encode()).hexdigest()
+    material = f"{threshold}:{frontier}:{config_digest}:{identity}".encode()
+    if salvage:
+        material += (
+            b":"
+            + json.dumps(
+                [salvage_leg_payload(item) for item in salvage], sort_keys=True, separators=(",", ":")
+            ).encode()
+        )
+    return sha256(material).hexdigest()
 
 
 def load_active_typed_cohort(audio_store: InternalAudioStore) -> TypedCohort | None:
@@ -333,6 +348,17 @@ def load_active_typed_cohort(audio_store: InternalAudioStore) -> TypedCohort | N
                 )
                 for member in member_rows
             }
+            salvage_row = StateTransaction(connection).get(StateKind.SALVAGE_COHORT, cohort_id)
+            if salvage_row is None:
+                salvage: tuple[FrozenSalvageLeg, ...] = ()
+            elif (
+                set(salvage_row) == {"version", "legs"}
+                and salvage_row["version"] == 1
+                and isinstance(salvage_row["legs"], list)
+            ):
+                salvage = tuple(salvage_leg_from_payload(item) for item in cast(list[object], salvage_row["legs"]))
+            else:
+                raise ReadyBundleError("typed salvage cohort is invalid")
     except ReadyBundleError:
         raise
     except (OSError, StateDBError, sqlite3.DatabaseError, ValueError) as error:
@@ -343,7 +369,9 @@ def load_active_typed_cohort(audio_store: InternalAudioStore) -> TypedCohort | N
         for expected, member in enumerate(member_rows)
     )
     _require_historical_cohort_custody(audio_store, frozen)
-    if not frozen or typed_cohort_id(frozen, threshold, frontier, config_digest) != cohort_id:
+    if (not frozen and not salvage) or typed_cohort_id(
+        frozen, threshold, frontier, config_digest, salvage
+    ) != cohort_id:
         raise ReadyBundleError("typed publication cohort identity is invalid")
     return TypedCohort(
         cohort_id,
@@ -353,6 +381,7 @@ def load_active_typed_cohort(audio_store: InternalAudioStore) -> TypedCohort | N
         cursor,
         config_digest,
         frozen,
+        salvage,
     )
 
 
@@ -442,10 +471,11 @@ def create_typed_cohort(
     admissions: tuple[TypedAdmission, ...],
     threshold: int,
     frontier: int | None,
-    config_digest: str,
+    config_and_salvage: tuple[str, tuple[FrozenSalvageLeg, ...]],
 ) -> TypedCohort:
     """Accept and durably persist a new typed publication cohort."""
-    cohort_id = typed_cohort_id(admissions, threshold, frontier, config_digest)
+    config_digest, salvage = config_and_salvage
+    cohort_id = typed_cohort_id(admissions, threshold, frontier, config_digest, salvage)
     proposed = TypedCohort(
         cohort_id,
         "accepted",
@@ -454,6 +484,7 @@ def create_typed_cohort(
         0,
         config_digest,
         tuple(replace(item, member_ordinal=index) for index, item in enumerate(admissions)),
+        salvage,
     )
     for attempt in range(2):
         try:
@@ -492,6 +523,15 @@ def _accept_typed_cohort_once(
         )
         if active:
             raise ReadyBundleError("another typed publication cohort is active")
+        for item in proposed.salvage:
+            if physical_read_head(connection, item.head.source_id, item.head.generation) != item.head:
+                raise ReadyBundleError("salvage READ changed before cohort acceptance")
+        if proposed.salvage:
+            state.put(
+                StateKind.SALVAGE_COHORT,
+                cohort_id,
+                {"version": 1, "legs": [salvage_leg_payload(item) for item in proposed.salvage]},
+            )
         for item in admissions:
             source_id = item.snapshot.source_id
             pending = _sql_one(
@@ -557,6 +597,7 @@ def _typed_cohort_identity(cohort: TypedCohort) -> tuple[object, ...]:
         cohort.frontier,
         cohort.cursor,
         cohort.config_digest,
+        cohort.salvage,
         tuple(
             (
                 item.snapshot.source_id,
@@ -614,7 +655,8 @@ def _advance_typed_ready_custody(
         progress,
         typed_coverage_proposals(audio_store, cohort.admissions, progress),
         proofs,
-        all(
+        not cohort.salvage
+        and all(
             item.new_cursor == admission.admitted_count
             for item, admission in zip(progress, cohort.admissions, strict=True)
         ),
@@ -1192,6 +1234,10 @@ def _finish_typed_retirement(connection: sqlite3.Connection, step: RetirementSte
     )
     if deleted.rowcount != 1:
         raise ReadyBundleError("typed retirement source changed before removal")
+    connection.execute(
+        "DELETE FROM state WHERE kind=? AND id LIKE ?",
+        (StateKind.CAPTURE_READ_ORDER.value, f"{step.source_id}:%"),
+    )
     delete_packet_summary(connection, step.source_id)
     return RetirementResult(None, True)
 

@@ -7,7 +7,7 @@ import hmac
 import json
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -22,8 +22,10 @@ from ..domain.clock_state import ClockState
 from ..domain.opus_duration import RecordAudioLayout, inspect_mono_20ms_record
 from ..domain.public_audio_v2 import (
     BoundaryFact,
+    FrozenPublicTime,
     FrozenRecordProjection,
     PublicProjection,
+    PublicTimelineBuilder,
     canonical_manifest,
     derive_artifact_id,
     project_public_timeline,
@@ -69,6 +71,7 @@ from .internal_audio_store import (
 from .ordered_boundary import ordered_physical_boundary, ordered_replay_boundary
 from .ordered_full_replay import completed_ordered_replays
 from .physical_continuation import find_physical_continuation, physical_continuation
+from .physical_receipts import physical_read_head
 from .ready_admission import (
     SourceCoverage,
     TypedAdmission,
@@ -106,6 +109,7 @@ from .ready_ledger import (
     physical_runs,
     publication_contract_payload,
     v2_config_sha256,
+    valid_ledger_entry,
 )
 from .ready_ledger import sql_all as _sql_all
 from .ready_storage import (
@@ -127,6 +131,16 @@ from .ready_storage import (
 from .ready_storage import (
     sql_one as _sql_one,
 )
+from .salvage_projection import (
+    SALVAGE_PROOF_FORMAT,
+    FrozenSalvageLeg,
+    proven_complete_replay,
+    proven_observed_replay,
+    salvage_leg_from_payload,
+    salvage_leg_payload,
+    salvage_proof_root,
+    salvage_records,
+)
 from .staging_contract import FatalInternalAudioStorageError
 from .v2_audio import V2AudioDigest, hash_v2_audio, write_v2_audio
 
@@ -135,6 +149,11 @@ _V2_STAGE_RANGE_COLUMNS = 7
 _REPLAY_PROOF_PAGE_COLUMNS = 5
 _V2_NONCE_BYTES = 32
 _DURABILITY_IO_FAILURE = "durability_io_error"
+_V2_STAGING_PROOF_SQL = (
+    "SELECT lifecycle,stage_id,owner_token,record_count,records_sha256,manifest_sha256,page_index,"
+    "normalization_runs,immutable_metadata,proof_content_sha256,format,public_order,audio_sha256,"
+    "packet_count FROM ready_replay_proof WHERE bundle_id=?"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +165,7 @@ class TypedCohort:
     cursor: int
     config_digest: str
     admissions: tuple[TypedAdmission, ...]
+    salvage: tuple[FrozenSalvageLeg, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,14 +178,20 @@ class MemberProgress:
 @dataclass(frozen=True, slots=True)
 class V2PreparedGroup:
     slices: tuple[TypedSlice, ...]
-    facts: BundleFacts
+    facts: BundleFacts | None
     projection_sha256: str
     projection: PublicProjection
     audio: V2AudioDigest
     config_sha256: str
     clock_state: ClockState
     initial_frontier: V2Frontier | None
-    final_frontier: V2Frontier
+    final_frontier: V2Frontier | None
+    salvage: tuple[FrozenSalvageLeg, ...] = ()
+    state_db: StateDB | None = None
+
+    @property
+    def proof_count(self) -> int:
+        return len(self.salvage) if self.facts is None else self.facts.record_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,42 +265,6 @@ class V2Commit:
     all_complete: bool
 
 
-def _typed_physical_groups(slices: tuple[TypedSlice, ...], page_limit: int) -> tuple[tuple[TypedSlice, ...], ...]:
-    physical: list[TypedSlice] = []
-    for item in slices:
-        cursor = item.start_sequence
-        for boundary in (*item.continuity_breaks, item.next_sequence):
-            physical.append(crop_typed_slice(item, cursor, boundary, page_limit))
-            cursor = boundary
-    groups: list[list[TypedSlice]] = []
-    previous: TypedSlice | None = None
-    for item in physical:
-        split = previous is not None and (
-            previous.next_sequence != item.start_sequence
-            or (previous.final_overflow_size is not None and previous.final_overflow_size != item.first_size)
-        )
-        if split or not groups:
-            groups.append([])
-        groups[-1].append(item)
-        previous = item
-    return tuple(tuple(group) for group in groups)
-
-
-def v2_physical_groups(slices: tuple[TypedSlice, ...], page_limit: int) -> tuple[tuple[TypedSlice, ...], ...]:
-    """Partition normalized slices into physical v2 artifact groups, folding zero-packet runs forward."""
-    groups: list[tuple[TypedSlice, ...]] = []
-    pending: list[TypedSlice] = []
-    for group in _typed_physical_groups(slices, page_limit):
-        if sum(item.audio_packets for item in group) == 0:
-            pending.extend(group)
-            continue
-        groups.append((*pending, *group))
-        pending.clear()
-    if pending and groups:
-        groups[-1] = (*groups[-1], *pending)
-    return tuple(groups)
-
-
 def _v2_physical_records(slices: tuple[TypedSlice, ...], page_limit: int) -> Iterator[tuple[int, CaptureRecord]]:
     for item in slices:
         for record in typed_records(item.admission, item.start_ordinal, item.record_count, page_limit):
@@ -286,40 +276,33 @@ def prepare_v2_group(
     page_limit: int,
     clock_state: ClockState,
     initial_frontier: V2Frontier | None,
+    physical: tuple[tuple[FrozenSalvageLeg, ...], StateDB | None],
 ) -> V2PreparedGroup:
     """Hash audio packets and freeze the public timeline projection for one v2 artifact group."""
-    if not slices:
+    salvage, state_db = physical
+    if not slices and not salvage:
         raise ReadyBundleError("cannot publish an empty v2 group")
     raw_digest = sha256()
 
-    def packets() -> Iterator[bytes]:
-        for item in slices:
-            slice_digest = sha256()
-            for record in typed_records(item.admission, item.start_ordinal, item.record_count, page_limit):
-                raw_digest.update(record.raw_bytes)
-                slice_digest.update(record.raw_bytes)
-                try:
-                    layout = inspect_mono_20ms_record(record.raw_bytes)
-                except ValueError as error:
-                    raise ReadyBundleError("v2 source contains invalid mono 20 ms Opus") from error
-                yield from layout.packets
-            if slice_digest.hexdigest() != item.raw_sha256:
-                raise ReadyBundleError("v2 source slice changed during publication")
+    packets = _verified_slice_packets(slices, page_limit, raw_digest.update)
 
-    try:
-        audio = hash_v2_audio(packets())
-    except ValueError as error:
-        raise ReadyBundleError("v2 audio stream is invalid") from error
-    projection, final_frontier, projection_sha256 = _freeze_v2_public_projection(
-        slices, page_limit, clock_state, initial_frontier
-    )
-    count = sum(item.record_count for item in slices)
-    gaps = tuple(
-        (left.next_sequence, right.start_sequence)
-        for left, right in pairwise(slices)
-        if left.next_sequence < right.start_sequence
-    )
-    facts = BundleFacts(slices[0].start_sequence, slices[-1].next_sequence, count, raw_digest.hexdigest(), gaps)
+    if salvage:
+        for _packet in packets:
+            pass
+        if state_db is None:
+            raise ReadyBundleError("salvage source database is missing")
+        audio, projection, final_frontier, projection_sha256 = _freeze_mixed_audio(
+            state_db, slices, salvage, page_limit, (clock_state, initial_frontier)
+        )
+    else:
+        try:
+            audio = hash_v2_audio(packets)
+        except ValueError as error:
+            raise ReadyBundleError("v2 audio stream is invalid") from error
+        projection, final_frontier, projection_sha256 = _freeze_v2_public_projection(
+            slices, page_limit, clock_state, initial_frontier
+        )
+    facts = _slice_facts(slices, raw_digest.hexdigest())
     return V2PreparedGroup(
         slices,
         facts,
@@ -330,7 +313,41 @@ def prepare_v2_group(
         clock_state,
         initial_frontier,
         final_frontier,
+        salvage,
+        state_db,
     )
+
+
+def _slice_facts(slices: tuple[TypedSlice, ...], raw_sha256: str) -> BundleFacts | None:
+    if not slices:
+        return None
+    gaps = tuple(
+        (left.next_sequence, right.start_sequence)
+        for left, right in pairwise(slices)
+        if left.next_sequence < right.start_sequence
+    )
+    return BundleFacts(
+        slices[0].start_sequence, slices[-1].next_sequence, sum(item.record_count for item in slices), raw_sha256, gaps
+    )
+
+
+def _verified_slice_packets(
+    slices: tuple[TypedSlice, ...],
+    page_limit: int,
+    update_digest: Callable[[bytes], object],
+) -> Iterator[bytes]:
+    for item in slices:
+        slice_digest = sha256()
+        for record in typed_records(item.admission, item.start_ordinal, item.record_count, page_limit):
+            update_digest(record.raw_bytes)
+            slice_digest.update(record.raw_bytes)
+            try:
+                layout = inspect_mono_20ms_record(record.raw_bytes)
+            except ValueError as error:
+                raise ReadyBundleError("v2 source contains invalid mono 20 ms Opus") from error
+            yield from layout.packets
+        if slice_digest.hexdigest() != item.raw_sha256:
+            raise ReadyBundleError("v2 source slice changed during publication")
 
 
 def _freeze_v2_public_projection(
@@ -372,6 +389,177 @@ def _freeze_v2_public_projection(
     if not seen or final_frontier is None:
         raise ReadyBundleError("v2 group has no physical records")
     return projection, final_frontier, digest.hexdigest()
+
+
+def _numbered_events(
+    connection: sqlite3.Connection, item: TypedSlice, page_limit: int, first_salvage_start: int
+) -> list[tuple[int, int, TypedSlice]]:
+    snapshot = item.admission.snapshot
+    rows = cast(
+        list[tuple[int, bytes, bytes]],
+        connection.execute(
+            "SELECT leg_generation,read_start,done_next FROM capture_read_leg WHERE source_id=? AND verified_count IS NOT NULL "
+            "ORDER BY leg_generation",
+            (snapshot.source_id,),
+        ).fetchall(),
+    )
+    intervals: list[tuple[int, int, int]] = []
+    for generation, raw_start, raw_end in rows:
+        start, end = decode_uint64(raw_start), decode_uint64(raw_end)
+        marker = cast(
+            object,
+            connection.execute(
+                "SELECT 1 FROM state WHERE kind=? AND id=?",
+                (StateKind.CAPTURE_READ_ORDER.value, f"{snapshot.source_id}:{generation}"),
+            ).fetchone(),
+        )
+        if marker is None:
+            if end <= first_salvage_start:
+                intervals.append((start, end, -1))
+        else:
+            head = physical_read_head(connection, snapshot.source_id, generation)
+            intervals.append((start, end, head.order))
+    result: list[tuple[int, int, TypedSlice]] = []
+    cursor = item.start_sequence
+    while cursor < item.next_sequence:
+        candidates = [(order, end) for start, end, order in intervals if start <= cursor < end]
+        if not candidates:
+            raise ReadyBundleError("numbered slice has no ordered READ evidence")
+        order, limit = min(candidates)
+        end = min(limit, item.next_sequence)
+        result.append((order, cursor, crop_typed_slice(item, cursor, end, page_limit)))
+        cursor = end
+    return result
+
+
+def _mixed_records(
+    state_db: StateDB,
+    slices: tuple[TypedSlice, ...],
+    salvage: tuple[FrozenSalvageLeg, ...],
+    page_limit: int,
+    basis: tuple[ClockState, V2Frontier | None],
+) -> Iterator[tuple[FrozenRecordProjection, tuple[bytes, ...], V2Frontier | None]]:
+    clock_state, initial_frontier = basis
+    with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
+        connection.execute("BEGIN")
+        events = _mixed_event_order(connection, slices, salvage, page_limit)
+        previous = initial_frontier
+        since_numbered = False
+        pending_loss = False
+        last_time: FrozenPublicTime | None = None
+        for _order, _position, event in events:
+            first = True
+            if isinstance(event, FrozenSalvageLeg):
+                if event.replay_of is not None:
+                    _require_salvage_replay(connection, event, salvage)
+                    continue
+                for record in (item for item in salvage_records(connection, event) if item.timestamp is not None):
+                    facts: set[BoundaryFact] = set()
+                    if pending_loss:
+                        facts.add("source_loss")
+                    comparable = not first and not record.boundary_before
+                    time = FrozenPublicTime(
+                        "unknown", cast(int, record.timestamp), None, f"salvage:{event.head.order}", comparable
+                    )
+                    projection = FrozenRecordProjection(len(record.packets), time, frozenset(facts))
+                    yield projection, record.packets, None
+                    last_time = time
+                    first = False
+                    pending_loss = record.invalid
+                pending_loss |= event.loss_after
+                since_numbered = True
+                continue
+            for _seq, _record, layout, projected, frontier in _v2_projected_records(
+                (event,), page_limit, clock_state, previous
+            ):
+                if first and since_numbered:
+                    facts = set(projected.boundary_before) - {"source_loss"}
+                    facts.add("time_incomparable")
+                    if pending_loss:
+                        facts.add("source_loss")
+                    projected = replace(
+                        projected,
+                        time=replace(projected.time, comparable_to_previous=False),
+                        boundary_before=frozenset(facts),
+                    )
+                yield projected, layout.packets, frontier
+                last_time = projected.time
+                previous = frontier
+                first = False
+                pending_loss = False
+            since_numbered = False
+        if pending_loss and last_time is not None:
+            yield FrozenRecordProjection(0, last_time, frozenset({"source_loss"})), (), None
+
+
+def _mixed_event_order(
+    connection: sqlite3.Connection,
+    slices: tuple[TypedSlice, ...],
+    salvage: tuple[FrozenSalvageLeg, ...],
+    page_limit: int,
+) -> list[tuple[int, int, TypedSlice | FrozenSalvageLeg]]:
+    events: list[tuple[int, int, TypedSlice | FrozenSalvageLeg]] = []
+    for item in slices:
+        events.extend(_numbered_events(connection, item, page_limit, min(leg.head.read_start for leg in salvage)))
+    events.extend((item.head.order, item.head.read_start, item) for item in salvage)
+    events.sort(key=lambda item: (item[0], item[1]))
+    return events
+
+
+def _require_salvage_replay(
+    connection: sqlite3.Connection,
+    event: FrozenSalvageLeg,
+    salvage: tuple[FrozenSalvageLeg, ...],
+) -> None:
+    target = event.replay_of
+    if target is None:
+        raise ReadyBundleError("salvage replay target is missing")
+    target_is_salvage = any(item.head == target and item.replay_of is None for item in salvage)
+    proven = (proven_observed_replay if target_is_salvage else proven_complete_replay)(connection, event, target)
+    if not proven:
+        raise ReadyBundleError("salvage replay proof changed")
+
+
+def _freeze_mixed_audio(
+    state_db: StateDB,
+    slices: tuple[TypedSlice, ...],
+    salvage: tuple[FrozenSalvageLeg, ...],
+    page_limit: int,
+    basis: tuple[ClockState, V2Frontier | None],
+) -> tuple[V2AudioDigest, PublicProjection, V2Frontier | None, str]:
+    initial_frontier = basis[1]
+    timeline = PublicTimelineBuilder()
+    digest = sha256(b"omi-audio-v2-mixed-projection-v1\0")
+    final = initial_frontier
+
+    def packets() -> Iterator[bytes]:
+        nonlocal final
+        for index, (projection, values, frontier) in enumerate(
+            _mixed_records(state_db, slices, salvage, page_limit, basis)
+        ):
+            timeline.add(projection)
+            encoded = canonical_json(
+                {
+                    "index": index,
+                    "packets": len(values),
+                    "time": projection.time.seconds,
+                    "quality": projection.time.quality,
+                    "uncertainty": projection.time.utc_uncertainty_seconds,
+                    "membership": projection.time.causal_membership,
+                    "comparable": projection.time.comparable_to_previous,
+                    "boundary": sorted(projection.boundary_before),
+                }
+            )
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+            if frontier is not None:
+                final = frontier
+            yield from values
+
+    audio = hash_v2_audio(packets())
+    if slices and final is None:
+        raise ReadyBundleError("mixed group has no numbered frontier")
+    return audio, timeline.finish(), final, digest.hexdigest()
 
 
 def _v2_projected_records(
@@ -425,25 +613,31 @@ def _v2_descriptor(group: V2PreparedGroup) -> bytes:
         }
         for item in group.slices
     ]
-    return canonical_json(
-        {
-            "format": "omi-audio-v2-private-descriptor-v1",
-            "config_sha256": group.config_sha256,
-            "projector": "public-time-facts-v1",
-            "clock_state": group.clock_state.to_payload(),
-            "physical": {
-                "start_sequence": group.facts.start_sequence,
-                "next_sequence": group.facts.next_sequence,
-                "record_count": group.facts.record_count,
-                "raw_sha256": group.facts.raw_sha256,
-                "gaps": [list(item) for item in group.facts.gaps],
-            },
-            "sources": sources,
-            "record_projection_sha256": group.projection_sha256,
-            "initial_frontier": initial,
-            "final_frontier": ready_admission.v2_frontier_payload(group.final_frontier),
-        }
-    )
+    document: dict[str, object] = {
+        "format": "omi-audio-v2-private-descriptor-v1",
+        "config_sha256": group.config_sha256,
+        "projector": "public-time-facts-v1",
+        "clock_state": group.clock_state.to_payload(),
+        "physical": None
+        if group.facts is None
+        else {
+            "start_sequence": group.facts.start_sequence,
+            "next_sequence": group.facts.next_sequence,
+            "record_count": group.facts.record_count,
+            "raw_sha256": group.facts.raw_sha256,
+            "gaps": [list(item) for item in group.facts.gaps],
+        },
+        "sources": sources,
+        "record_projection_sha256": group.projection_sha256,
+        "initial_frontier": initial,
+        "final_frontier": None
+        if group.final_frontier is None
+        else ready_admission.v2_frontier_payload(group.final_frontier),
+    }
+    if group.salvage:
+        document["format"] = "omi-audio-v2-private-descriptor-v2"
+        document["salvage"] = [salvage_leg_payload(item) for item in group.salvage]
+    return canonical_json(document)
 
 
 def _v2_normalization_runs(group: V2PreparedGroup, page_limit: int) -> tuple[NormalizationRun, ...]:
@@ -481,6 +675,24 @@ def _v2_normalized_records(
 
 
 def _v2_packets_from_frozen(group: V2PreparedGroup, page_limit: int) -> Iterator[bytes]:
+    if group.salvage:
+        if group.state_db is None:
+            raise ReadyBundleError("salvage source database is missing")
+        audio, projection, final_frontier, projection_sha256 = _freeze_mixed_audio(
+            group.state_db, group.slices, group.salvage, page_limit, (group.clock_state, group.initial_frontier)
+        )
+        if (audio, projection, final_frontier, projection_sha256) != (
+            group.audio,
+            group.projection,
+            group.final_frontier,
+            group.projection_sha256,
+        ):
+            raise ReadyBundleError("v2 frozen mixed projection changed")
+        for _projection, packets, _frontier in _mixed_records(
+            group.state_db, group.slices, group.salvage, page_limit, (group.clock_state, group.initial_frontier)
+        ):
+            yield from packets
+        return
     projection, final_frontier, projection_sha256 = _freeze_v2_public_projection(
         group.slices, page_limit, group.clock_state, group.initial_frontier
     )
@@ -500,7 +712,7 @@ def _require_v2_stage_space(audio_store: InternalAudioStore, ready_root: Path, g
     ready_storage.require_v2_space(
         audio_store,
         ready_root,
-        (group.facts.record_count, len(_v2_descriptor(group)), len(group.slices), group.audio.byte_count),
+        (group.proof_count, len(_v2_descriptor(group)), len(group.slices), group.audio.byte_count),
     )
 
 
@@ -508,6 +720,11 @@ def _require_v2_stage_space(audio_store: InternalAudioStore, ready_root: Path, g
 def _prepare_v2_stage_proof(group: V2PreparedGroup, page_limit: int) -> Iterator[V2StageProof]:
     descriptor = _v2_descriptor(group)
     descriptor_sha256 = sha256(descriptor).hexdigest()
+    if group.facts is None:
+        root = salvage_proof_root(group.salvage)
+        with ready_storage.proof_page_scratch((), record_count=0) as (_, scratch):
+            yield V2StageProof(descriptor, descriptor_sha256, SALVAGE_PROOF_FORMAT, root.hex(), root, scratch)
+        return
     runs = _v2_normalization_runs(group, page_limit)
     packed_runs = pack_normalization_runs(runs, record_count=group.facts.record_count)
     records_digest = sha256()
@@ -568,7 +785,7 @@ def build_v2_stage_reservation(
             group.audio.sha256,
             manifest_sha256,
             proof.records_sha256,
-            group.facts.record_count,
+            group.proof_count,
             group.audio.packet_count,
             group.projection_sha256,
             proof.page_index,
@@ -637,11 +854,11 @@ def _reserve_v2_stage(
                 proof.descriptor_sha256,
                 group.audio.sha256,
                 stage.manifest_sha256,
-                group.facts.record_count,
+                group.proof_count,
                 group.audio.packet_count,
                 group.audio.page_count,
                 group.audio.byte_count,
-                group.final_frontier.pending_overflow_size,
+                None if group.final_frontier is None else group.final_frontier.pending_overflow_size,
                 stage.owner_token,
             ),
         )
@@ -671,7 +888,7 @@ def _reserve_v2_stage(
                 stage.artifact_id,
                 stage.stage_id,
                 stage.owner_token,
-                group.facts.record_count,
+                group.proof_count,
                 proof.records_sha256,
                 stage.manifest_sha256,
                 proof.page_index,
@@ -734,9 +951,9 @@ def load_v2_stage(
         raise ReadyBundleError("v2 stage intent is unreadable") from error
     stored = _parse_stored_v2_stage(row, ready_root, cohort)
     slices = _load_v2_stage_slices(cohort, range_rows, page_limit)
-    if not slices:
+    if not slices and not cohort.salvage:
         raise ReadyBundleError("v2 stage has no source ranges")
-    group = _rebuild_v2_stage_group(stored, slices, page_limit)
+    group = _rebuild_v2_stage_group(stored, slices, page_limit, cohort.salvage, audio_store.state_db)
     manifest = canonical_manifest(
         artifact_id=stored.artifact_id,
         order=stored.order,
@@ -762,21 +979,27 @@ def load_v2_stage(
     return stage
 
 
-def _rebuild_v2_stage_group(stored: StoredV2Stage, slices: tuple[TypedSlice, ...], page_limit: int) -> V2PreparedGroup:
+def _rebuild_v2_stage_group(
+    stored: StoredV2Stage,
+    slices: tuple[TypedSlice, ...],
+    page_limit: int,
+    salvage: tuple[FrozenSalvageLeg, ...],
+    state_db: StateDB,
+) -> V2PreparedGroup:
     basis = v2_descriptor_basis(stored.descriptor)
-    gaps = tuple(
-        (left.next_sequence, right.start_sequence)
-        for left, right in pairwise(slices)
-        if left.next_sequence < right.start_sequence
-    )
-    facts = BundleFacts(
-        slices[0].start_sequence,
-        slices[-1].next_sequence,
-        sum(item.record_count for item in slices),
-        typed_raw_digest(tuple(slices), page_limit),
-        gaps,
-    )
-    projected = _freeze_v2_public_projection(slices, page_limit, basis[0], basis[1])
+    facts = _slice_facts(slices, typed_raw_digest(slices, page_limit) if slices else "")
+    value = cast(dict[str, object], json.loads(stored.descriptor))
+    raw_salvage = value.get("salvage", [])
+    if (
+        not isinstance(raw_salvage, list)
+        or tuple(salvage_leg_from_payload(item) for item in cast(list[object], raw_salvage)) != salvage
+    ):
+        raise ReadyBundleError("v2 stage salvage cohort changed")
+    if salvage:
+        _, projection, final, digest = _freeze_mixed_audio(state_db, slices, salvage, page_limit, (basis[0], basis[1]))
+        projected = (projection, final, digest)
+    else:
+        projected = _freeze_v2_public_projection(slices, page_limit, basis[0], basis[1])
     if projected[1] != basis[2] or projected[2] != basis[3]:
         raise ReadyBundleError("v2 stage frozen projection changed")
     provisional = V2PreparedGroup(
@@ -789,6 +1012,8 @@ def _rebuild_v2_stage_group(stored: StoredV2Stage, slices: tuple[TypedSlice, ...
         basis[0],
         basis[1],
         basis[2],
+        salvage,
+        state_db,
     )
     actual_audio = hash_v2_audio(_v2_packets_from_frozen(provisional, page_limit))
     return replace(provisional, audio=actual_audio)
@@ -807,11 +1032,11 @@ def _require_rebuilt_v2_stage(stored: StoredV2Stage, group: V2PreparedGroup, man
         stored.manifest_sha256,
     )
     actual = (
-        group.facts.record_count,
+        group.proof_count,
         group.audio.packet_count,
         group.audio.page_count,
         group.audio.byte_count,
-        group.final_frontier.pending_overflow_size,
+        None if group.final_frontier is None else group.final_frontier.pending_overflow_size,
         v2_config_sha256(),
         _v2_descriptor(group),
         group.audio.sha256,
@@ -922,19 +1147,15 @@ def _load_v2_stage_slices(
 
 
 def _require_v2_staging_proof(state_db: StateDB, stage: V2Stage, page_limit: int) -> None:
+    if stage.group.facts is None:
+        _require_salvage_staging_proof(state_db, stage)
+        return
     runs = _v2_normalization_runs(stage.group, page_limit)
     packed_runs = pack_normalization_runs(runs, record_count=stage.group.facts.record_count)
     normalized_digest = sha256()
     try:
         with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
-            root = _sql_one(
-                connection.execute(
-                    "SELECT lifecycle,stage_id,owner_token,record_count,records_sha256,manifest_sha256,page_index,"
-                    "normalization_runs,immutable_metadata,proof_content_sha256,format,public_order,audio_sha256,"
-                    "packet_count FROM ready_replay_proof WHERE bundle_id=?",
-                    (stage.artifact_id,),
-                )
-            )
+            root = _sql_one(connection.execute(_V2_STAGING_PROOF_SQL, (stage.artifact_id,)))
             pages = _sql_all(
                 connection.execute(
                     "SELECT page_ordinal,first_record_index,record_count,hashes,page_sha256 "
@@ -996,6 +1217,48 @@ def _require_v2_staging_proof(state_db: StateDB, stage: V2Stage, page_limit: int
         raise ReadyDurabilityFatalError("v2 staging replay proof root is corrupt")
 
 
+def _require_salvage_staging_proof(state_db: StateDB, stage: V2Stage) -> None:
+    root = salvage_proof_root(stage.group.salvage)
+    content = ready_storage.v2_proof_content_sha256(
+        V2ProofContent(
+            stage.artifact_id,
+            stage.order,
+            stage.group.audio.sha256,
+            stage.manifest_sha256,
+            root.hex(),
+            stage.group.proof_count,
+            stage.group.audio.packet_count,
+            stage.group.projection_sha256,
+            root,
+            SALVAGE_PROOF_FORMAT,
+            stage.descriptor,
+        )
+    )
+    expected = (
+        "staging",
+        stage.stage_id,
+        stage.owner_token,
+        stage.group.proof_count,
+        root.hex(),
+        stage.manifest_sha256,
+        root,
+        SALVAGE_PROOF_FORMAT,
+        stage.descriptor,
+        content,
+        "omi-audio-v2",
+        encode_uint64(stage.order),
+        stage.group.audio.sha256,
+        stage.group.audio.packet_count,
+    )
+    with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
+        row = _sql_one(connection.execute(_V2_STAGING_PROOF_SQL, (stage.artifact_id,)))
+        pages = _sql_one(
+            connection.execute("SELECT count(*) FROM ready_replay_proof_page WHERE bundle_id=?", (stage.artifact_id,))
+        )
+    if row != expected or pages != (0,):
+        raise ReadyDurabilityFatalError("salvage staging proof is corrupt")
+
+
 def validated_v2_stage_hashes(
     pages: tuple[tuple[object, ...], ...],
     index: tuple[tuple[int, int, bytes], ...],
@@ -1029,13 +1292,15 @@ def physical_boundary_frontier(
     state_db: StateDB, frontier: V2Frontier | None, slices: tuple[TypedSlice, ...]
 ) -> V2Frontier | None:
     """Attach any ordered or physical continuation boundary marker to the preceding v2 frontier."""
-    if frontier is None or not slices:
+    if frontier is None or not slices or slices[0].start_sequence <= frontier.sequence:
         return frontier
     first = slices[0]
-    if first.start_sequence <= frontier.sequence:
-        return frontier
     with closing(state_db.open_connection(read_only=True)) as connection, state_db.access(connection):
         connection.execute("BEGIN")
+        state = StateTransaction(connection)
+        salvage_marker = _salvage_boundary_marker(state)
+        if salvage_marker is not None:
+            return replace(frontier, physical_marker=salvage_marker)
         ordered_marker = ordered_physical_boundary(connection, first.admission.snapshot.source_id, frontier.sequence)
         if ordered_marker is not None:
             return replace(frontier, physical_marker=ordered_marker)
@@ -1056,6 +1321,24 @@ def physical_boundary_frontier(
             if proof.repeat_start == first.start_sequence:
                 return replace(frontier, physical_marker=proof.marker_id)
     return frontier
+
+
+def _salvage_boundary_marker(state: StateTransaction) -> str | None:
+    boundary = state.get(StateKind.SALVAGE_PUBLICATION_BOUNDARY, "current")
+    if boundary is None:
+        return None
+    artifact = boundary.get("artifact_id")
+    entry = state.get(StateKind.READY_PUBLICATION, artifact) if isinstance(artifact, str) else None
+    valid_version = type(boundary.get("version")) is int and boundary.get("version") == 1
+    if (
+        set(boundary) != {"version", "artifact_id"}
+        or not valid_version
+        or not valid_ledger_entry(artifact, entry)
+        or entry is None
+        or entry.get("lineage_kind") != "salvage_only"
+    ):
+        raise ReadyBundleError("salvage publication boundary is invalid")
+    return cast(str, artifact)
 
 
 def publish_v2_stage(
@@ -1089,8 +1372,8 @@ def materialize_v2_stage(stage: V2Stage, page_limit: int) -> ReadyBundleResult:
     return ReadyBundleResult(
         stage.artifact_id,
         destination,
-        stage.group.facts.next_sequence,
-        stage.group.facts.record_count,
+        None if stage.group.facts is None else stage.group.facts.next_sequence,
+        stage.group.proof_count,
         _v2_stage_records_sha256(stage, page_limit),
     )
 
@@ -1214,6 +1497,8 @@ def require_v2_destination(path: Path, stage: V2Stage, *, require_name: bool = T
 
 
 def _v2_stage_records_sha256(stage: V2Stage, page_limit: int) -> str:
+    if stage.group.facts is None:
+        return salvage_proof_root(stage.group.salvage).hex()
     digest = sha256()
     runs = _v2_normalization_runs(stage.group, page_limit)
     for record in _v2_normalized_records(stage.group, page_limit, runs):
@@ -1222,12 +1507,20 @@ def _v2_stage_records_sha256(stage: V2Stage, page_limit: int) -> str:
 
 
 def _v2_ledger_entry(stage: V2Stage, records_sha256: str) -> dict[str, object]:
-    entry = ledger_entry(
-        records_sha256,
-        "ready",
-        stage.group.facts,
-        tuple((item.start_sequence, item.next_sequence, item.raw_sha256) for item in stage.group.slices),
-    )
+    if stage.group.facts is None:
+        entry: dict[str, object] = {
+            "records_sha256": records_sha256,
+            "state": "ready",
+            "lineage_kind": "salvage_only",
+            "record_count": stage.group.proof_count,
+        }
+    else:
+        entry = ledger_entry(
+            records_sha256,
+            "ready",
+            stage.group.facts,
+            tuple((item.start_sequence, item.next_sequence, item.raw_sha256) for item in stage.group.slices),
+        )
     entry.update(
         format="omi-audio-v2",
         order=stage.order,
@@ -1237,7 +1530,28 @@ def _v2_ledger_entry(stage: V2Stage, records_sha256: str) -> dict[str, object]:
         manifest_bytes=len(stage.manifest),
         packet_count=stage.group.audio.packet_count,
     )
+    if stage.group.salvage:
+        entry["salvage_receipts"] = {
+            "version": 1,
+            "descriptor_sha256": stage.descriptor_sha256,
+            "receipts": {
+                f"{item.head.source_id}:{item.head.generation}": sha256(
+                    canonical_json(_salvage_receipt(stage, item))
+                ).hexdigest()
+                for item in stage.group.salvage
+            },
+        }
     return entry
+
+
+def _salvage_receipt(stage: V2Stage, item: FrozenSalvageLeg) -> dict[str, object]:
+    return {
+        "version": 1,
+        "artifact_id": stage.artifact_id,
+        "descriptor_sha256": stage.descriptor_sha256,
+        "disposition": "exact_replay" if item.replay_of is not None else "emitted",
+        "leg": salvage_leg_payload(item),
+    }
 
 
 def commit_v2_stage(
@@ -1249,7 +1563,14 @@ def commit_v2_stage(
 ) -> None:
     """Commit a materialized v2 stage to the ledger, frontier, cohort, and source coverage."""
     _require_v2_staging_proof(audio_store.state_db, stage, page_limit)
-    progress = typed_member_progress(cohort, stage.group.facts)
+    if stage.group.facts is None:
+        if any(item.member_ordinal is None for item in cohort.admissions):
+            raise ReadyBundleError("typed cohort member is missing its ordinal")
+        progress = tuple(
+            MemberProgress(cast(int, item.member_ordinal), item.cursor, item.cursor) for item in cohort.admissions
+        )
+    else:
+        progress = typed_member_progress(cohort, stage.group.facts)
     all_complete = all(
         item.new_cursor == admission.admitted_count for item, admission in zip(progress, cohort.admissions, strict=True)
     )
@@ -1345,7 +1666,11 @@ def inspect_v2_commit(audio_store: InternalAudioStore, proposal: V2Commit, desti
             if stage.group.initial_frontier is None
             else ready_admission.v2_frontier_payload(replace(stage.group.initial_frontier, physical_marker=None))
         ),
-        proposed_frontier=ready_admission.v2_frontier_payload(stage.group.final_frontier),
+        proposed_frontier=(
+            None
+            if stage.group.final_frontier is None
+            else ready_admission.v2_frontier_payload(cast(V2Frontier, stage.group.final_frontier))
+        ),
         old_cohort_cursor=cohort.cursor,
         complete=proposal.all_complete,
         old_members=tuple(MemberCursor(item.member_ordinal, item.old_cursor) for item in proposal.progress),
@@ -1354,7 +1679,19 @@ def inspect_v2_commit(audio_store: InternalAudioStore, proposal: V2Commit, desti
         owner=stage.owner_token,
         sources=tuple(SourceExpectation(item.old, item.proposed) for item in proposal.coverage),
     )
-    return classify_commit(evidence, expectation)
+    return _classify_salvage_commit(audio_store.state_db, stage, classify_commit(evidence, expectation))
+
+
+def _classify_salvage_commit(state_db: StateDB, stage: V2Stage, classification: str) -> str:
+    if not stage.group.salvage or classification == "third":
+        return classification
+    for item in stage.group.salvage:
+        key = f"{item.head.source_id}:{item.head.generation}"
+        actual = state_db.get(StateKind.SALVAGE_PUBLICATION_RECEIPT, key)
+        expected = None if classification == "old" else _salvage_receipt(stage, item)
+        if actual != expected:
+            return "third"
+    return classification
 
 
 def commit_v2_stage_once(audio_store: InternalAudioStore, proposal: V2Commit) -> None:
@@ -1364,6 +1701,15 @@ def commit_v2_stage_once(audio_store: InternalAudioStore, proposal: V2Commit) ->
         _require_v2_commit_ownership(state, connection, proposal)
         _activate_v2_commit_proof(connection, stage)
         _publish_v2_commit_ledger(state, proposal)
+        for item in stage.group.salvage:
+            if physical_read_head(connection, item.head.source_id, item.head.generation) != item.head:
+                raise ReadyBundleError("salvage READ changed before publication")
+            key = f"{item.head.source_id}:{item.head.generation}"
+            receipt = _salvage_receipt(stage, item)
+            existing = state.get(StateKind.SALVAGE_PUBLICATION_RECEIPT, key)
+            if existing is not None and existing != receipt:
+                raise ReadyBundleError("salvage publication receipt conflicts")
+            state.put(StateKind.SALVAGE_PUBLICATION_RECEIPT, key, receipt)
         _record_ordered_successor(state, proposal)
         _record_ordered_replay_successors(state, connection, proposal)
         if proposal.all_complete:
@@ -1395,6 +1741,8 @@ def _record_ordered_successor(state: StateTransaction, proposal: V2Commit) -> No
 def _record_ordered_replay_successors(
     state: StateTransaction, connection: sqlite3.Connection, proposal: V2Commit
 ) -> None:
+    if not proposal.stage.group.slices:
+        return
     order = cast(int, proposal.entry["order"])
     start = proposal.stage.group.slices[0].start_sequence
     for source_id in completed_ordered_replays(connection):
@@ -1421,7 +1769,7 @@ def _record_ordered_replay_successors(
 def _record_completed_physical_continuation(
     state: StateTransaction, connection: sqlite3.Connection, proposal: V2Commit
 ) -> None:
-    if len(proposal.cohort.admissions) != 1:
+    if proposal.stage.group.facts is None or len(proposal.cohort.admissions) != 1:
         return
     source_id = proposal.cohort.admissions[0].snapshot.source_id
     permit = find_physical_continuation(connection, frozenset({source_id}))
@@ -1453,6 +1801,9 @@ def _activate_v2_commit_proof(connection: sqlite3.Connection, stage: V2Stage) ->
 def _publish_v2_commit_ledger(state: StateTransaction, proposal: V2Commit) -> None:
     stage = proposal.stage
     state.put(StateKind.READY_PUBLICATION, stage.artifact_id, proposal.entry)
+    if stage.group.facts is None:
+        state.put(StateKind.SALVAGE_PUBLICATION_BOUNDARY, "current", {"version": 1, "artifact_id": stage.artifact_id})
+        return
     frontier_payload = state.get(StateKind.READY_PUBLICATION, "frontier")
     if frontier_payload is None:
         old_frontier = 0
@@ -1466,8 +1817,11 @@ def _publish_v2_commit_ledger(state: StateTransaction, proposal: V2Commit) -> No
         {"value": max(old_frontier, stage.group.facts.next_sequence)},
     )
     state.put(
-        StateKind.PUBLICATION_V2_FRONTIER, "current", ready_admission.v2_frontier_payload(stage.group.final_frontier)
+        StateKind.PUBLICATION_V2_FRONTIER,
+        "current",
+        ready_admission.v2_frontier_payload(cast(V2Frontier, stage.group.final_frontier)),
     )
+    state.delete(StateKind.SALVAGE_PUBLICATION_BOUNDARY, "current")
 
 
 def _advance_v2_commit_members(connection: sqlite3.Connection, proposal: V2Commit) -> None:
@@ -1490,6 +1844,10 @@ def _finish_v2_commit(connection: sqlite3.Connection, proposal: V2Commit) -> Non
     stage = proposal.stage
     connection.execute("DELETE FROM ready_v2_output_stage WHERE stage_id=?", (stage.stage_id,))
     _advance_v2_commit_cohort(connection, proposal)
+    if proposal.all_complete:
+        connection.execute(
+            "DELETE FROM state WHERE kind=? AND id=?", (StateKind.SALVAGE_COHORT.value, proposal.cohort.cohort_id)
+        )
 
 
 def _require_v2_commit_ownership(

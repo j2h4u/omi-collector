@@ -1066,7 +1066,7 @@ def test_legacy_terminal_source_with_only_unconfirmed_bytes_is_preserved(
         attempt.close()
 
 
-def test_settled_framing_quarantine_expires_payloads_after_72h_and_keeps_incident(tmp_path: Path) -> None:
+def test_settled_framing_quarantine_keeps_unpublished_payloads_after_72h(tmp_path: Path) -> None:
     from omi_collector.capture.adapters.framing_incidents import settle_unavailable
     from omi_collector.capture.adapters.quarantine_expiry import sweep_terminal_quarantine
 
@@ -1080,7 +1080,7 @@ def test_settled_framing_quarantine_expires_payloads_after_72h_and_keeps_inciden
     t0 = 1_000_000_000_000
     retention_seconds = 72 * 3600.0
     first = sweep_terminal_quarantine(store.state_db, now_ns=t0, retention_seconds=retention_seconds)
-    assert first.progressed is True
+    assert first.progressed is False
 
     with closing(store.state_db.open_connection(read_only=True)) as connection:
         row = cast(
@@ -1090,11 +1090,7 @@ def test_settled_framing_quarantine_expires_payloads_after_72h_and_keeps_inciden
                 (quarantined,),
             ).fetchone(),
         )
-        assert row is not None and tuple(row) == (
-            "unprocessable",
-            "settled framing quarantine",
-            str(t0 + int(retention_seconds * 1_000_000_000)),
-        )
+        assert row is not None and tuple(row) == ("unclassified", None, None)
         assert (
             connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id = ?", (quarantined,)).fetchone()[0]
             == 1
@@ -1112,11 +1108,11 @@ def test_settled_framing_quarantine_expires_payloads_after_72h_and_keeps_inciden
         now_ns=t0 + int(retention_seconds * 1_000_000_000),
         retention_seconds=retention_seconds,
     )
-    assert after_deadline.progressed is True
+    assert after_deadline.progressed is False
     with closing(store.state_db.open_connection(read_only=True)) as connection:
         assert (
             connection.execute("SELECT COUNT(*) FROM capture_record WHERE source_id = ?", (quarantined,)).fetchone()[0]
-            == 0
+            == 1
         )
         incident_row = cast(
             tuple[object, ...] | None,

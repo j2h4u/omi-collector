@@ -171,8 +171,9 @@ captured Opus duration for accepting a publication cohort: `3600` means one
 hour of audio, not elapsed waiting time or a maximum chunk size. Admission
 follows a complete pendant drain. Smaller drains accumulate in SQLite
 indefinitely until the minimum is reached; downstream VAD does not determine
-this duration. Physical discontinuities can split a qualifying cohort into
-multiple ready artifacts, each of which may be shorter than the minimum.
+this duration. Valid audio on both sides of an unrecoverable transport gap
+within one accepted cohort is published in one ready bundle; its manifest marks
+the confirmed loss and any incomparable time boundary.
 Automatic scanner admission defaults to 30 seconds of
 observations with no gap of 10 seconds or more before GATT opens. To tune it,
 set both optional flat keys `presence_arrival_stability_seconds` and
@@ -384,6 +385,10 @@ The collector treats missing audio as worse than duplicate audio:
 - Bytes and checkpoints become durable before a record can be sealed.
 - Interrupted attempts recover from one authenticated partial and compare any
   replayed overlap byte-for-byte.
+- Complete valid Opus packets recovered from an interrupted read or truncated
+  record can reach READY without claiming unproven ring positions or issuing
+  ADVANCE for them. Remaining evidence is retained until a proven outcome;
+  terminal retention is 72 hours by default.
 - Malformed or ambiguous evidence is quarantined instead of being silently
   accepted or discarded.
 - Publication uses an atomic rename, so downstream consumers see either a
